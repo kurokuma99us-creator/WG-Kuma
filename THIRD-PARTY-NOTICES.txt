@@ -1,0 +1,70 @@
+WG-Kuma — Third-Party Software Notices & Licensing Compliance
+=============================================================
+
+WG-Kuma itself is licensed under the MIT License (see the repository root
+`LICENSE` file for the full MIT license text and permission notice).
+
+WG-Kuma incorporates MIT-licensed components derived from VPNonly and, when
+built into a macOS application bundle (`WG-Kuma.app` / `WG-Kuma.dmg`),
+packages unmodified/patched upstream WireGuard binaries built from pinned,
+checksum-verified source code.
+
+-----------------------------------------------------------------------------
+1. VPNonly Privileged Engine Components
+   Copyright (c) 2026 Kanishk Razdan
+   Upstream: https://github.com/kanishkdan/vpnonly
+   License: MIT License (full permission notice reproduced in `LICENSE`)
+
+   WG-Kuma adapts VPNonly's PF anchor + per-app Unix group split-tunneling
+   architecture, privilege-dropping launcher (`wgk-run.c`), WireGuard config
+   parsing approach, and the base `wireguard-go` inner-source NAT / TCP MSS
+   clamping / `SO_NOWAKEFROMSLEEP` patch (extended by WG-Kuma with in-tunnel
+   UDP/TCP port-53 DNS DNAT).
+
+-----------------------------------------------------------------------------
+2. wireguard-go                      version 0.0.20250522
+   Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
+   Upstream source: https://git.zx2c4.com/wireguard-go/
+   Mirror:          https://github.com/WireGuard/wireguard-go
+   License:         MIT License (full permission notice reproduced in `LICENSE`)
+
+   Built from pinned upstream source (verified by SHA-256 and deterministic
+   tree hash in `scripts/build-wireguard-go.sh`) with WG-Kuma's MIT-licensed
+   inner IPv4 source NAT, TCP MSS clamping, port-53 DNS DNAT, and
+   `SO_NOWAKEFROMSLEEP` additions applied.
+
+-----------------------------------------------------------------------------
+3. wireguard-tools (`wg`)            version 1.0.20260223
+   Copyright (C) 2015-2026 Jason A. Donenfeld <Jason@zx2c4.com>
+   Upstream source: https://git.zx2c4.com/wireguard-tools/
+   Mirror:          https://github.com/WireGuard/wireguard-tools
+   License:         GNU General Public License, version 2 only (GPL-2.0-only)
+
+   Built completely UNMODIFIED from pinned upstream source:
+   - Archive SHA-256: af459827b80bfd31b83b08077f4b5843acb7d18ad9a33a2ef532d3090f291fbf
+   - Source Tree Hash: cb77b0f08753fe7bd5c321b73bce221bef8466b666ed55cd0c63b12f95bfed8b
+
+   GPL-2.0 Compliance & Corresponding Source Notice:
+   - The `wg` binary is NOT committed to the WG-Kuma Git repository; it is
+     compiled from upstream source by `scripts/build-wg.sh`.
+   - In built `.app` / `.dmg` distributions, `wg` is shipped strictly as a
+     standalone, independent command-line executable invoked via separate
+     process execution (`exec`) and is not linked into WG-Kuma.
+   - The full text of the GNU General Public License, version 2 is provided
+     in `LICENSES/GPL-2.0-only.txt` (and bundled inside `WG-Kuma.app/Contents/Resources/`).
+   - The exact corresponding source code for `wireguard-tools` v1.0.20260223
+     is publicly available from the upstream URLs listed above and verified
+     automatically by `scripts/build-wg.sh`.
+
+-----------------------------------------------------------------------------
+Trademark & Non-Affiliation Disclaimer
+-----------------------------------------------------------------------------
+- "WireGuard" is a registered trademark of Jason A. Donenfeld.
+- "Apple", "macOS", "MacBook", and "Safari" are trademarks of Apple Inc.,
+  registered in the U.S. and other countries and regions.
+- All other product names, logos, and brands mentioned in documentation or
+  comments are the property of their respective owners and are used solely
+  for descriptive or technical compatibility purposes.
+- WG-Kuma is an independent open-source project and is not affiliated with,
+  sponsored by, or endorsed by WireGuard, Apple Inc., VPNonly, or any other
+  third-party project.

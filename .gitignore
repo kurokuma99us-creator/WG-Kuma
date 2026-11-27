@@ -1,0 +1,19 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Build outputs
+dist/
+build/
+engine/bin/
+engine/wgk-run
+app/.build/
+app/.swiftpm/
+*.dmg
+*.icns
+
+# Local secrets / configs / personal remote host config
+*.conf
+!examples/*.conf
+scripts/.remote-mac.local.*
