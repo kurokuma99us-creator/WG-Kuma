@@ -50,7 +50,7 @@ try {
 }
 
 Write-Host "==> Syncing source cleanly on Mac (preserving engine/bin and app/.build caches)..."
-$syncCmd = "cd $RemoteDir && rm -rf .stage && mkdir -p .stage && tar -xzf .src.tar.gz -C .stage && rm -f .src.tar.gz && rsync -a --delete --exclude='engine/bin/' --exclude='engine/wgk-run' --exclude='app/.build/' --exclude='dist/' --exclude='.stage/' --exclude='.src.tar.gz' .stage/ ./ && rm -rf .stage && chmod +x scripts/*.sh && (chmod +x engine/*.sh 2>/dev/null || true)"
+$syncCmd = "cd $RemoteDir && rm -rf .stage && mkdir -p .stage && tar -xzf .src.tar.gz -C .stage && rm -f .src.tar.gz && rsync -a --delete --exclude='engine/bin/' --exclude='engine/wgk-run' --exclude='app/.build/' --exclude='dist/' --exclude='.stage/' --exclude='.src.tar.gz' .stage/ ./ && rm -rf .stage && chmod +x scripts/*.sh"
 ssh -o BatchMode=yes -o ConnectTimeout=15 $RemoteHost $syncCmd
 if ($LASTEXITCODE -ne 0) { throw "remote sync failed" }
 

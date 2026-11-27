@@ -9,12 +9,24 @@ let package = Package(
     ],
     products: [
         .library(name: "WGKumaCore", targets: ["WGKumaCore"]),
-        .executable(name: "WG-Kuma", targets: ["WGKumaApp"])
+        .library(name: "WGKumaEngineCore", targets: ["WGKumaEngineCore"]),
+        .executable(name: "WG-Kuma", targets: ["WGKumaApp"]),
+        .executable(name: "wgkuma-engine", targets: ["WGKumaEngineCLI"])
     ],
     targets: [
         .target(
             name: "WGKumaCore",
             path: "Sources/WGKumaCore"
+        ),
+        .target(
+            name: "WGKumaEngineCore",
+            dependencies: ["WGKumaCore"],
+            path: "Sources/WGKumaEngineCore"
+        ),
+        .executableTarget(
+            name: "WGKumaEngineCLI",
+            dependencies: ["WGKumaEngineCore", "WGKumaCore"],
+            path: "Sources/WGKumaEngineCLI"
         ),
         .executableTarget(
             name: "WGKumaApp",
@@ -34,6 +46,11 @@ let package = Package(
             name: "WGKumaCoreTests",
             dependencies: ["WGKumaCore"],
             path: "Tests/WGKumaCoreTests"
+        ),
+        .testTarget(
+            name: "WGKumaEngineTests",
+            dependencies: ["WGKumaEngineCore", "WGKumaCore"],
+            path: "Tests/WGKumaEngineTests"
         )
     ]
 )

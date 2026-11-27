@@ -3,6 +3,7 @@ import Foundation
 public struct ParsedWireGuardConfig: Equatable, Hashable, Codable, Sendable {
     public var privateKey: String
     public var clientIPv4: String
+    public var clientCIDR: String
     public var addresses: [String]
     public var dnsServers: [String]
     public var searchDomains: [String]
@@ -28,6 +29,7 @@ public struct ParsedWireGuardConfig: Equatable, Hashable, Codable, Sendable {
     public init(
         privateKey: String,
         clientIPv4: String,
+        clientCIDR: String? = nil,
         addresses: [String],
         dnsServers: [String],
         searchDomains: [String],
@@ -41,6 +43,7 @@ public struct ParsedWireGuardConfig: Equatable, Hashable, Codable, Sendable {
     ) {
         self.privateKey = privateKey
         self.clientIPv4 = clientIPv4
+        self.clientCIDR = clientCIDR ?? "\(clientIPv4)/32"
         self.addresses = addresses
         self.dnsServers = dnsServers
         self.searchDomains = searchDomains
@@ -51,6 +54,23 @@ public struct ParsedWireGuardConfig: Equatable, Hashable, Codable, Sendable {
         self.endpointPort = endpointPort
         self.allowedIPs = allowedIPs
         self.persistentKeepalive = persistentKeepalive
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.privateKey = try c.decode(String.self, forKey: .privateKey)
+        self.clientIPv4 = try c.decode(String.self, forKey: .clientIPv4)
+        self.clientCIDR = try c.decodeIfPresent(String.self, forKey: .clientCIDR) ?? "\(self.clientIPv4)/32"
+        self.addresses = try c.decode([String].self, forKey: .addresses)
+        self.dnsServers = try c.decode([String].self, forKey: .dnsServers)
+        self.searchDomains = try c.decode([String].self, forKey: .searchDomains)
+        self.mtu = try c.decode(Int.self, forKey: .mtu)
+        self.publicKey = try c.decode(String.self, forKey: .publicKey)
+        self.presharedKey = try c.decodeIfPresent(String.self, forKey: .presharedKey)
+        self.endpointHost = try c.decode(String.self, forKey: .endpointHost)
+        self.endpointPort = try c.decode(Int.self, forKey: .endpointPort)
+        self.allowedIPs = try c.decode([String].self, forKey: .allowedIPs)
+        self.persistentKeepalive = try c.decode(Int.self, forKey: .persistentKeepalive)
     }
 }
 

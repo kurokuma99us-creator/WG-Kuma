@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 public enum WireGuardConfigError: Error, LocalizedError, Equatable, Sendable {
     case missingPrivateKey
@@ -32,6 +33,8 @@ public enum WireGuardConfigError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
+/// Single source of truth for WireGuard `.conf` parsing and `wg setconf` rendering,
+/// shared directly between the SwiftUI app and the privileged `wgkuma-engine` binary.
 public enum WireGuardConfigParser {
     public static func isValidIPv4(_ value: String) -> Bool {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)
@@ -39,6 +42,12 @@ public enum WireGuardConfigParser {
             guard !$0.isEmpty, $0.allSatisfy(\.isNumber), let n = Int($0) else { return false }
             return (0...255).contains(n)
         }
+    }
+
+    public static func isValidIPv6(_ value: String) -> Bool {
+        guard !value.isEmpty else { return false }
+        var address = in6_addr()
+        return value.withCString { inet_pton(AF_INET6, $0, &address) == 1 }
     }
 
     public static func isValidBase64Key(_ value: String) -> Bool {
@@ -50,7 +59,7 @@ public enum WireGuardConfigParser {
         guard !value.isEmpty, value.count <= 253, !value.hasPrefix("."), !value.hasSuffix(".") else {
             return false
         }
-        return value.split(separator: ".").allSatisfy { label in
+        return value.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
             !label.isEmpty && label.count <= 63 &&
             label.first != "-" && label.last != "-" &&
             label.utf8.allSatisfy {
@@ -78,7 +87,7 @@ public enum WireGuardConfigParser {
             }
             let host = String(value[value.index(after: value.startIndex)..<close])
             let portStr = String(value[value.index(close, offsetBy: 2)...])
-            guard !host.isEmpty, let port = Int(portStr), (1...65535).contains(port) else {
+            guard isValidIPv6(host), let port = Int(portStr), (1...65535).contains(port) else {
                 return nil
             }
             return (host, port)
@@ -139,10 +148,18 @@ public enum WireGuardConfigParser {
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        guard let ipv4 = addresses
-            .map({ $0.split(separator: "/").first.map(String.init) ?? "" })
-            .first(where: isValidIPv4) else {
+        guard let ipv4Entry = addresses.first(where: { item in
+            let ipPart = item.split(separator: "/", omittingEmptySubsequences: false).first.map(String.init) ?? ""
+            return isValidIPv4(ipPart)
+        }) else {
             throw WireGuardConfigError.missingIPv4Address
+        }
+        let ipv4 = ipv4Entry.split(separator: "/").first.map(String.init) ?? ipv4Entry
+        let clientCIDR: String
+        if ipv4Entry.contains("/") {
+            clientCIDR = isValidIPv4CIDR(ipv4Entry) ? ipv4Entry : "\(ipv4)/32"
+        } else {
+            clientCIDR = "\(ipv4)/32"
         }
 
         guard let pubKey = peer["publickey"], !pubKey.isEmpty else {
@@ -213,6 +230,7 @@ public enum WireGuardConfigParser {
         return ParsedWireGuardConfig(
             privateKey: privKey,
             clientIPv4: ipv4,
+            clientCIDR: clientCIDR,
             addresses: addresses,
             dnsServers: dnsServers,
             searchDomains: searchDomains,
@@ -224,6 +242,39 @@ public enum WireGuardConfigParser {
             allowedIPs: allowedIPs,
             persistentKeepalive: keepalive
         )
+    }
+
+    /// Renders a clean `wg setconf` file (stripping wg-quick keys like Address/DNS/MTU),
+    /// optionally substituting a pre-resolved IP:port endpoint so `wg` never queries mDNSResponder.
+    public static func renderSetConf(
+        _ config: ParsedWireGuardConfig,
+        resolvedEndpoint: String? = nil
+    ) throws -> String {
+        let effectiveEndpoint: String
+        if let resolved = resolvedEndpoint, !resolved.isEmpty {
+            guard splitEndpoint(resolved) != nil else {
+                throw WireGuardConfigError.invalidEndpoint
+            }
+            effectiveEndpoint = resolved
+        } else {
+            effectiveEndpoint = config.endpointDisplay
+        }
+
+        var lines: [String] = [
+            "[Interface]",
+            "PrivateKey = \(config.privateKey)",
+            "",
+            "[Peer]",
+            "PublicKey = \(config.publicKey)"
+        ]
+        if let psk = config.presharedKey, !psk.isEmpty {
+            lines.append("PresharedKey = \(psk)")
+        }
+        lines.append("Endpoint = \(effectiveEndpoint)")
+        lines.append("AllowedIPs = \(config.allowedIPs.joined(separator: ","))")
+        lines.append("PersistentKeepalive = \(config.persistentKeepalive)")
+        lines.append("")
+        return lines.joined(separator: "\n")
     }
 
     public static func sanitizeProfileId(_ input: String) -> String {

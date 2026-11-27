@@ -1,7 +1,7 @@
 #!/bin/bash
-# Compiles all WG-Kuma privileged engine binaries (Universal arm64 + x86_64).
-# Uses deterministic SHA-256 source stamps so warm builds NEVER silently skip
-# rebuilding wireguard-go or wg when patches/overlays/scripts change.
+# Compiles WG-Kuma's native C and Go privileged engine binaries (Universal arm64 + x86_64).
+# Swift `wgkuma-engine` is compiled alongside `WG-Kuma` in `scripts/build-app.sh`.
+# Uses deterministic SHA-256 source stamps so warm builds never skip rebuilding when sources change.
 set -euo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin
 export PATH
@@ -70,14 +70,6 @@ echo "Building universal wgk-run..."
 TMP_BUILD=$(/usr/bin/mktemp -d /tmp/wgkuma-engine-build.XXXXXX)
 trap '/bin/rm -rf "$TMP_BUILD"' EXIT
 
-if [ -f "$ENGINE_DIR/wgkparse.swift" ]; then
-    echo "Building universal wgkparse..."
-    /usr/bin/swiftc -O -target arm64-apple-macosx13.0 "$ENGINE_DIR/wgkparse.swift" -o "$TMP_BUILD/wgkparse-arm64"
-    /usr/bin/swiftc -O -target x86_64-apple-macosx13.0 "$ENGINE_DIR/wgkparse.swift" -o "$TMP_BUILD/wgkparse-x86_64"
-    /usr/bin/lipo -create "$TMP_BUILD/wgkparse-arm64" "$TMP_BUILD/wgkparse-x86_64" -output "$ENGINE_DIR/bin/wgkparse"
-    /bin/chmod 755 "$ENGINE_DIR/bin/wgkparse"
-fi
-
 echo "Testing & building universal wgkuma-dnsd..."
 (
     cd "$ENGINE_DIR/dnsd"
@@ -90,9 +82,5 @@ echo "Testing & building universal wgkuma-dnsd..."
     /bin/chmod 755 "$ENGINE_DIR/bin/wgkuma-dnsd"
 )
 
-if /usr/bin/find "$ENGINE_DIR" -maxdepth 1 -name '*.sh' -print -quit | /usr/bin/grep -q .; then
-    /bin/chmod 755 "$ENGINE_DIR"/*.sh
-fi
-
-echo "All WG-Kuma engine binaries built successfully:"
+echo "All native C & Go engine binaries built successfully:"
 /usr/bin/file "$ENGINE_DIR/wgk-run" "$ENGINE_DIR/bin/wg" "$ENGINE_DIR/bin/wireguard-go" "$ENGINE_DIR/bin/wgkuma-dnsd"

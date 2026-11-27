@@ -11,15 +11,18 @@ enum EngineError: Error, LocalizedError {
     case engineNotInstalled
     case bundledEngineMissing
     case commandFailed(code: Int32, message: String)
+    case invalidEngineResponse(String)
 
     var errorDescription: String? {
         switch self {
         case .engineNotInstalled:
-            return "Privileged engine is not installed yet."
+            return "Privileged engine is not installed or needs upgrade to v\(EngineConstants.engineVersion)."
         case .bundledEngineMissing:
             return "Bundled engine directory was not found inside WG-Kuma.app."
         case .commandFailed(let code, let message):
             return message.isEmpty ? "Engine command failed (exit \(code))." : message
+        case .invalidEngineResponse(let detail):
+            return "Invalid JSON response from privileged engine: \(detail)"
         }
     }
 }
@@ -34,26 +37,29 @@ struct DDNSUpdateResult: Sendable {
     let rawOutput: String
 }
 
-final class EngineClient: @unchecked Sendable {
-    static let installedRoot = "/Library/Application Support/WG-Kuma/engine"
-    static let sudoersPath = "/etc/sudoers.d/wg-kuma"
+/// Pure `Sendable` client communicating with the root-owned `wgkuma-engine` Swift CLI
+/// over least-privilege `sudo -n` and strongly-typed JSON (`WGKumaCore.EngineProtocol`).
+final class EngineClient: Sendable {
+    static let installedRoot = EngineConstants.installedEngineDir
+    static let installedBinary = EngineConstants.installedEngineBinary
+    static let sudoersPath = EngineConstants.sudoersPath
 
     let currentUser: String
 
-    init() {
-        self.currentUser = NSUserName()
+    init(currentUser: String = NSUserName()) {
+        self.currentUser = currentUser
     }
 
     var bundledEnginePath: String? {
         if let res = Bundle.main.resourceURL?.appendingPathComponent("engine").path,
-           FileManager.default.fileExists(atPath: "\(res)/install.sh") {
+           FileManager.default.isExecutableFile(atPath: "\(res)/bin/\(EngineConstants.engineBinaryName)") {
             return res
         }
         // Dev-mode fallback when launched via `swift run`
         let cwd = FileManager.default.currentDirectoryPath
         for rel in ["engine", "../engine"] {
             let candidate = URL(fileURLWithPath: cwd).appendingPathComponent(rel).standardizedFileURL.path
-            if FileManager.default.fileExists(atPath: "\(candidate)/install.sh") {
+            if FileManager.default.isExecutableFile(atPath: "\(candidate)/bin/\(EngineConstants.engineBinaryName)") {
                 return candidate
             }
         }
@@ -71,19 +77,21 @@ final class EngineClient: @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// True only when the v6+ compiled `wgkuma-engine` binary and sudoers entry are installed.
     func isEngineInstalled() -> Bool {
         let fm = FileManager.default
-        guard fm.isExecutableFile(atPath: "\(Self.installedRoot)/up.sh"),
-              fm.isExecutableFile(atPath: "\(Self.installedRoot)/down.sh"),
-              fm.isExecutableFile(atPath: "\(Self.installedRoot)/route.sh"),
-              fm.isExecutableFile(atPath: "\(Self.installedRoot)/update-endpoint.sh"),
-              fm.fileExists(atPath: Self.sudoersPath) else {
-            return false
-        }
-        return true
+        return fm.isExecutableFile(atPath: Self.installedBinary)
+            && fm.fileExists(atPath: Self.sudoersPath)
     }
 
+    /// True if an older installed engine (including legacy v5 shell scripts) needs upgrade.
     func needsEngineUpgrade() -> Bool {
+        let fm = FileManager.default
+        let hasLegacyV5 = fm.isExecutableFile(atPath: "\(Self.installedRoot)/up.sh")
+            && !fm.isExecutableFile(atPath: Self.installedBinary)
+        if hasLegacyV5 {
+            return true
+        }
         guard isEngineInstalled(),
               let bundled = bundledVersion(),
               let installed = installedVersion() else {
@@ -93,34 +101,43 @@ final class EngineClient: @unchecked Sendable {
     }
 
     func supportsSleepPolicy() -> Bool {
-        let fm = FileManager.default
-        return fm.isExecutableFile(atPath: "\(Self.installedRoot)/sleep-policy.sh")
-            && fm.fileExists(atPath: Self.sudoersPath)
+        isEngineInstalled()
     }
 
-    /// Runs install.sh once with native macOS administrator privileges dialog.
+    /// Runs `wgkuma-engine install <user>` once with native macOS administrator authorization.
     func installEngine() async throws -> String {
         guard let src = bundledEnginePath else {
             throw EngineError.bundledEngineMissing
         }
-        let escapedSrc = src.replacingOccurrences(of: "'", with: "'\\''")
+        let binPath = "\(src)/bin/\(EngineConstants.engineBinaryName)"
+        let escapedBin = binPath.replacingOccurrences(of: "'", with: "'\\''")
         let escapedUser = currentUser.replacingOccurrences(of: "'", with: "'\\''")
-        let shellCmd = "'\(escapedSrc)/install.sh' '\(escapedUser)'"
-        return try await runWithAdminPrompt(shellCmd)
+        let shellCmd = "'\(escapedBin)' install '\(escapedUser)'"
+        let raw = try await runWithAdminPrompt(shellCmd)
+        if let decoded = try? EngineJSONCodec.decode(EngineInstallResponse.self, from: raw) {
+            return "INSTALLED version=\(decoded.version) user=\(decoded.user)"
+        }
+        return raw
     }
 
-    /// Removes the privileged engine, PF rules, groups, and sudoers entry.
+    /// Removes the privileged engine, PF rules, groups, sleep markers, and sudoers entry.
     func uninstallEngine() async throws -> String {
-        let scriptPath = FileManager.default.isExecutableFile(atPath: "\(Self.installedRoot)/uninstall.sh")
-            ? "\(Self.installedRoot)/uninstall.sh"
-            : (bundledEnginePath.map { "\($0)/uninstall.sh" } ?? "")
-        guard !scriptPath.isEmpty else {
+        let binPath: String
+        if FileManager.default.isExecutableFile(atPath: Self.installedBinary) {
+            binPath = Self.installedBinary
+        } else if let bundled = bundledEnginePath {
+            binPath = "\(bundled)/bin/\(EngineConstants.engineBinaryName)"
+        } else {
             throw EngineError.bundledEngineMissing
         }
-        let escapedScript = scriptPath.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedBin = binPath.replacingOccurrences(of: "'", with: "'\\''")
         let escapedUser = currentUser.replacingOccurrences(of: "'", with: "'\\''")
-        let shellCmd = "'\(escapedScript)' '\(escapedUser)'"
-        return try await runWithAdminPrompt(shellCmd)
+        let shellCmd = "'\(escapedBin)' uninstall '\(escapedUser)'"
+        let raw = try await runWithAdminPrompt(shellCmd)
+        if let decoded = try? EngineJSONCodec.decode(EngineUninstallResponse.self, from: raw) {
+            return "UNINSTALLED removed_groups=\(decoded.removedGroups.count)"
+        }
+        return raw
     }
 
     func up(
@@ -132,7 +149,7 @@ final class EngineClient: @unchecked Sendable {
         tunnelSubnets: [String]
     ) async throws -> String {
         var args = [
-            "\(Self.installedRoot)/up.sh",
+            "up",
             currentUser,
             profileId,
             "--mode", mode.rawValue,
@@ -147,38 +164,33 @@ final class EngineClient: @unchecked Sendable {
         if !tunnelSubnets.isEmpty {
             args += ["--tunnel-subnets", tunnelSubnets.joined(separator: ",")]
         }
-        let out = try await runSudo(args)
-        if out.exitCode != 0 {
-            throw EngineError.commandFailed(code: out.exitCode, message: firstNonEmpty(out.stderr, out.stdout))
-        }
-        return out.stdout
+        let res: EngineUpResponse = try await runEngineJSON(args)
+        return "\(res.status.rawValue.uppercased()) interface=\(res.interfaceName) client_ip=\(res.clientIP) endpoint=\(res.endpointHost)(\(res.endpointIP)) mode=\(res.mode.rawValue) dns=\(res.dnsMode.rawValue)"
     }
 
     func down() async throws -> String {
-        let out = try await runSudo(["\(Self.installedRoot)/down.sh", currentUser])
-        if out.exitCode != 0 {
-            throw EngineError.commandFailed(code: out.exitCode, message: firstNonEmpty(out.stderr, out.stdout))
-        }
-        return out.stdout
+        let res: EngineDownResponse = try await runEngineJSON(["down", currentUser])
+        return res.status.uppercased()
     }
 
     func updateEndpoint() async throws -> DDNSUpdateResult {
-        let out = try await runSudo(["\(Self.installedRoot)/update-endpoint.sh", currentUser])
-        if out.exitCode != 0 {
-            throw EngineError.commandFailed(code: out.exitCode, message: firstNonEmpty(out.stderr, out.stdout))
-        }
-        let text = out.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasPrefix("NOT_RUNNING") {
-            return DDNSUpdateResult(kind: .notRunning, rawOutput: text)
-        }
-        let kv = parseKeyValues(text)
-        if text.hasPrefix("UPDATED") {
+        let res: EngineDDNSResponse = try await runEngineJSON(["update-endpoint", currentUser])
+        switch res.kind {
+        case .notRunning:
+            return DDNSUpdateResult(kind: .notRunning, rawOutput: "NOT_RUNNING")
+        case .updated:
+            let oldIP = res.oldIP ?? ""
+            let newIP = res.newIP ?? res.ip
             return DDNSUpdateResult(
-                kind: .updated(oldIP: kv["old_ip"] ?? "", newIP: kv["new_ip"] ?? ""),
-                rawOutput: text
+                kind: .updated(oldIP: oldIP, newIP: newIP),
+                rawOutput: "UPDATED \(oldIP) -> \(newIP)"
+            )
+        case .unchanged:
+            return DDNSUpdateResult(
+                kind: .unchanged(ip: res.ip),
+                rawOutput: "UNCHANGED \(res.ip)"
             )
         }
-        return DDNSUpdateResult(kind: .unchanged(ip: kv["ip"] ?? ""), rawOutput: text)
     }
 
     func setMode(
@@ -189,7 +201,7 @@ final class EngineClient: @unchecked Sendable {
         tunnelSubnets: [String]
     ) async throws -> String {
         let args = [
-            "\(Self.installedRoot)/set-mode.sh",
+            "set-mode",
             currentUser,
             "--mode", mode.rawValue,
             "--dns-mode", dnsMode.rawValue,
@@ -197,77 +209,36 @@ final class EngineClient: @unchecked Sendable {
             "--bypass-domains", bypassDomains.joined(separator: ","),
             "--tunnel-subnets", tunnelSubnets.joined(separator: ",")
         ]
-        let out = try await runSudo(args)
-        if out.exitCode != 0 {
-            throw EngineError.commandFailed(code: out.exitCode, message: firstNonEmpty(out.stderr, out.stdout))
-        }
-        return out.stdout
+        let res: EngineModeResponse = try await runEngineJSON(args)
+        return "\(res.status.uppercased()) mode=\(res.mode.rawValue) dns_mode=\(res.dnsMode.rawValue)"
     }
 
     func applyRoutes(groups: [String], blocksOnly: Bool, localNetwork: Bool, tunnelInbound: Bool = false) async throws -> String {
-        var args = ["\(Self.installedRoot)/route.sh", currentUser]
+        var args = ["route", currentUser]
         if blocksOnly { args.append("--blocks-only") }
         if localNetwork { args.append("--local-network") }
         if tunnelInbound { args.append("--tunnel-inbound") }
         args.append(contentsOf: groups)
-        let out = try await runSudo(args)
-        if out.exitCode != 0 {
-            throw EngineError.commandFailed(code: out.exitCode, message: firstNonEmpty(out.stderr, out.stdout))
-        }
-        return out.stdout
+        let res: EngineRouteResponse = try await runEngineJSON(args)
+        return "ROUTED mode=\(res.mode) count=\(res.count) local_network=\(res.localNetwork ? 1 : 0) inbound=\(res.inbound ? 1 : 0)"
     }
 
     @discardableResult
     func ensureGroup(_ groupName: String) async throws -> Int {
-        let out = try await runSudo(["\(Self.installedRoot)/group.sh", currentUser, groupName])
-        if out.exitCode != 0 {
-            throw EngineError.commandFailed(code: out.exitCode, message: firstNonEmpty(out.stderr, out.stdout))
-        }
-        let parts = out.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ")
-        if parts.count >= 2, let gid = Int(parts[1]) {
-            return gid
-        }
-        return 0
+        let res: EngineGroupResponse = try await runEngineJSON(["group", currentUser, groupName])
+        return res.gid
     }
 
     func launchApp(groupName: String, appPath: String, extraArgs: [String] = []) async throws -> String {
-        var args = ["\(Self.installedRoot)/run.sh", currentUser, groupName, appPath]
+        var args = ["run", currentUser, groupName, appPath]
         args.append(contentsOf: extraArgs)
-        let out = try await runSudo(args)
-        if out.exitCode != 0 {
-            throw EngineError.commandFailed(code: out.exitCode, message: firstNonEmpty(out.stderr, out.stdout))
-        }
-        return out.stdout
+        let res: EngineLaunchResponse = try await runEngineJSON(args)
+        return "LAUNCHED pid=\(res.pid) bin=\(res.binaryPath)"
     }
 
     func fetchStatus() async throws -> LiveTunnelMetrics {
-        let out = try await runSudo(["\(Self.installedRoot)/status.sh", currentUser])
-        if out.exitCode != 0 {
-            throw EngineError.commandFailed(code: out.exitCode, message: firstNonEmpty(out.stderr, out.stdout))
-        }
-        let kv = parseKeyValues(out.stdout)
-        let tunnelUp = kv["tunnel"] == "1"
-        let hsEpoch = TimeInterval(kv["latest_handshake"] ?? "0") ?? 0
-        let hsDate: Date? = hsEpoch > 0 ? Date(timeIntervalSince1970: hsEpoch) : nil
-        let anchorRaw = kv["anchor"] ?? "none"
-        let anchorList = (anchorRaw == "none" || anchorRaw == "unknown")
-            ? []
-            : anchorRaw.split(separator: ",").map(String.init)
-
-        return LiveTunnelMetrics(
-            tunnelUp: tunnelUp,
-            interfaceName: kv["interface"] ?? "none",
-            profileId: kv["profile"] ?? "none",
-            routingMode: RoutingMode(rawValue: kv["mode"] ?? "per-app") ?? .perApp,
-            dnsMode: DNSMode(rawValue: kv["dns_mode"] ?? "split") ?? .split,
-            endpointHost: kv["endpoint_host"] ?? "none",
-            endpointIP: kv["endpoint_ip"] ?? "none",
-            latestHandshake: hsDate,
-            rxBytes: UInt64(kv["rx_bytes"] ?? "0") ?? 0,
-            txBytes: UInt64(kv["tx_bytes"] ?? "0") ?? 0,
-            pfEnabled: kv["pf"] == "enabled",
-            anchorGroups: anchorList
-        )
+        let res: EngineStatusResponse = try await runEngineJSON(["status", currentUser])
+        return res.toLiveTunnelMetrics()
     }
 
     // MARK: - Lid-Close Sleep Policy
@@ -276,49 +247,35 @@ final class EngineClient: @unchecked Sendable {
         guard supportsSleepPolicy() else {
             throw EngineError.commandFailed(code: 1, message: "Privileged engine upgrade required for lid-sleep policy.")
         }
-        let out = try await runSudo(["\(Self.installedRoot)/sleep-policy.sh", currentUser, "status"])
-        if out.exitCode != 0 {
-            throw EngineError.commandFailed(code: out.exitCode, message: firstNonEmpty(out.stderr, out.stdout))
-        }
-        return LidSleepPolicy.parseStatusOutput(out.stdout)
+        let res: EngineSleepResponse = try await runEngineJSON(["sleep-policy", currentUser, "status"])
+        return res.toSleepPolicyStatus()
     }
 
     func enableLidSleepPrevention(appPID: Int32) async throws -> SleepPolicyStatus {
         guard supportsSleepPolicy() else {
             throw EngineError.commandFailed(code: 1, message: "Privileged engine upgrade required for lid-sleep policy.")
         }
-        let out = try await runSudo([
-            "\(Self.installedRoot)/sleep-policy.sh",
-            currentUser,
-            "enable",
-            String(appPID)
-        ])
-        if out.exitCode != 0 {
-            throw EngineError.commandFailed(code: out.exitCode, message: firstNonEmpty(out.stderr, out.stdout))
-        }
-        return LidSleepPolicy.parseStatusOutput(out.stdout)
+        let res: EngineSleepResponse = try await runEngineJSON(["sleep-policy", currentUser, "enable", String(appPID)])
+        return res.toSleepPolicyStatus()
     }
 
     func disableLidSleepPrevention(sleepIfLidClosed: Bool) async throws -> SleepPolicyStatus {
         guard supportsSleepPolicy() else {
             throw EngineError.commandFailed(code: 1, message: "Privileged engine upgrade required for lid-sleep policy.")
         }
-        var args = ["\(Self.installedRoot)/sleep-policy.sh", currentUser, "disable"]
+        var args = ["sleep-policy", currentUser, "disable"]
         if sleepIfLidClosed {
             args.append("--sleep-if-closed")
         }
-        let out = try await runSudo(args)
-        if out.exitCode != 0 {
-            throw EngineError.commandFailed(code: out.exitCode, message: firstNonEmpty(out.stderr, out.stdout))
-        }
-        return LidSleepPolicy.parseStatusOutput(out.stdout)
+        let res: EngineSleepResponse = try await runEngineJSON(args)
+        return res.toSleepPolicyStatus()
     }
 
     func disableLidSleepPreventionSynchronously() {
         guard supportsSleepPolicy() else { return }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-        proc.arguments = ["-n", "\(Self.installedRoot)/sleep-policy.sh", currentUser, "disable"]
+        proc.arguments = ["-n", Self.installedBinary, "sleep-policy", currentUser, "disable"]
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         do {
@@ -330,6 +287,18 @@ final class EngineClient: @unchecked Sendable {
     }
 
     // MARK: - Subprocess runners
+
+    private func runEngineJSON<T: Decodable>(_ subcommandArgs: [String]) async throws -> T {
+        let out = try await runSudo([Self.installedBinary] + subcommandArgs)
+        if out.exitCode != 0 {
+            throw EngineError.commandFailed(code: out.exitCode, message: firstNonEmpty(out.stderr, out.stdout))
+        }
+        do {
+            return try EngineJSONCodec.decode(T.self, from: out.stdout)
+        } catch {
+            throw EngineError.invalidEngineResponse("\(error.localizedDescription) (raw: \(out.stdout.prefix(160)))")
+        }
+    }
 
     private func runSudo(_ args: [String]) async throws -> CommandOutput {
         guard isEngineInstalled() else {
@@ -350,6 +319,7 @@ final class EngineClient: @unchecked Sendable {
         return out.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Runs a child process while draining stdout and stderr concurrently to eliminate pipe-buffer deadlocks.
     func runProcess(_ executable: String, arguments: [String]) async throws -> CommandOutput {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -364,9 +334,29 @@ final class EngineClient: @unchecked Sendable {
 
                 do {
                     try proc.run()
-                    let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+
+                    let group = DispatchGroup()
+                    let lock = NSLock()
+                    var outData = Data()
+                    var errData = Data()
+
+                    group.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let d = outPipe.fileHandleForReading.readDataToEndOfFile()
+                        lock.lock(); outData = d; lock.unlock()
+                        group.leave()
+                    }
+
+                    group.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let d = errPipe.fileHandleForReading.readDataToEndOfFile()
+                        lock.lock(); errData = d; lock.unlock()
+                        group.leave()
+                    }
+
+                    group.wait()
                     proc.waitUntilExit()
+
                     let stdout = String(data: outData, encoding: .utf8) ?? ""
                     let stderr = String(data: errData, encoding: .utf8) ?? ""
                     continuation.resume(returning: CommandOutput(
@@ -384,16 +374,5 @@ final class EngineClient: @unchecked Sendable {
     private func firstNonEmpty(_ a: String, _ b: String) -> String {
         let ta = a.trimmingCharacters(in: .whitespacesAndNewlines)
         return ta.isEmpty ? b.trimmingCharacters(in: .whitespacesAndNewlines) : ta
-    }
-
-    private func parseKeyValues(_ line: String) -> [String: String] {
-        var result: [String: String] = [:]
-        for token in line.split(whereSeparator: \.isWhitespace) {
-            guard let eq = token.firstIndex(of: "=") else { continue }
-            let k = String(token[..<eq])
-            let v = String(token[token.index(after: eq)...])
-            result[k] = v
-        }
-        return result
     }
 }
