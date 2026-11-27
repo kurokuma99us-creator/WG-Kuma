@@ -143,7 +143,7 @@ final class NetworkMonitor: NSObject, ObservableObject {
             return NetworkEnvironment(kind: .ethernet, interfaceName: eth.name)
         }
 
-        if let wifiIface = primaryWiFi ?? (wifiClient.interface()?.wlanChannel() != nil ? nil : nil),
+        if let wifiIface = primaryWiFi,
            path.usesInterfaceType(.wifi) || wifiClient.interface()?.serviceActive() == true {
             let cwIface = wifiClient.interface()
             let rawSSID = cwIface?.ssid()?.trimmingCharacters(in: .whitespacesAndNewlines)

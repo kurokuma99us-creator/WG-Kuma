@@ -6,7 +6,28 @@ struct DashboardView: View {
     @Binding var selection: SidebarSection
 
     var body: some View {
-        let t = controller.l10n.t
+        let l10n = controller.l10n
+        let t = l10n.t
+        let stateColor = TunnelPresentation.stateTone(for: controller.tunnelState).swiftUIColor
+        let stateIcon = TunnelPresentation.stateIcon(for: controller.tunnelState)
+        let stateTitle = TunnelPresentation.stateTitle(for: controller.tunnelState, l10n: l10n)
+        let stateSubtitle = TunnelPresentation.stateSubtitle(
+            for: controller.tunnelState,
+            routingMode: controller.settings.routingMode,
+            enabledAppsCount: controller.enabledAppRules.count,
+            metrics: controller.metrics,
+            selectedProfile: controller.selectedProfile,
+            l10n: l10n
+        )
+        let lidBadge = TunnelPresentation.lidSleepBadge(
+            engineInstalled: controller.engineInstalled,
+            sleepPolicySupported: controller.sleepPolicySupported,
+            featureEnabled: controller.settings.preventLidSleepOnAC,
+            active: controller.lidSleepPreventionActive,
+            powerSource: controller.powerSnapshot.source,
+            l10n: l10n
+        )
+
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 // Hero Connection Card
@@ -64,10 +85,7 @@ struct DashboardView: View {
                         } else {
                             Picker("", selection: Binding(
                                 get: { controller.settings.selectedProfileId ?? controller.profiles.first?.id ?? "" },
-                                set: { newId in
-                                    controller.settings.selectedProfileId = newId
-                                    controller.saveSettings()
-                                }
+                                set: { newId in controller.selectProfile(newId) }
                             )) {
                                 ForEach(controller.profiles) { p in
                                     Text("\(p.name) (\(p.parsed.endpointHost))").tag(p.id)
@@ -114,7 +132,6 @@ struct DashboardView: View {
 
                 // 2x2 Metrics Cards
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
-                    // Card 1: Endpoint & DDNS
                     cardBox(title: t("Endpoint 與 DDNS 監測", "Endpoint & DDNS"), icon: "globe.badge.chevron.backward") {
                         infoRow(t("配置域名", "Host"), controller.selectedProfile?.parsed.endpointDisplay ?? "—")
                         infoRow(t("解析 IP", "Resolved IP"), controller.tunnelState.isConnected ? controller.metrics.endpointIP : "—")
@@ -132,13 +149,12 @@ struct DashboardView: View {
                         }
                     }
 
-                    // Card 2: Current Wi-Fi & Auto-Tunnel
                     cardBox(title: t("目前網路與自動隧道", "Network & Auto-Tunnel"), icon: "wifi") {
-                        infoRow(t("網路環境", "Network"), currentNetworkLabel)
+                        infoRow(t("網路環境", "Network"), TunnelPresentation.networkSummary(for: controller.networkMonitor.environment, compact: true, l10n: l10n))
                         infoRow(t("自動開關", "Auto-Tunnel"), controller.settings.autoTunnel.enabled
                                 ? t("已啟用（\(controller.settings.autoTunnel.trustedSSIDs.count) 個信任 Wi-Fi）", "Enabled (\(controller.settings.autoTunnel.trustedSSIDs.count) trusted)")
                                 : t("未啟用", "Disabled"))
-                        if controller.autoTunnelSM.isManualOverrideActive {
+                        if controller.isManualAutoTunnelOverrideActive {
                             HStack {
                                 Text(t("手動覆蓋暫停中", "Manual override active"))
                                     .font(.caption)
@@ -160,15 +176,13 @@ struct DashboardView: View {
                         }
                     }
 
-                    // Card 3: Traffic & Handshake
                     cardBox(title: t("隧道狀態與流量", "Tunnel Metrics"), icon: "waveform.path.ecg") {
                         infoRow(t("虛擬網卡", "Interface"), controller.tunnelState.isConnected ? controller.metrics.interfaceName : "—")
                         infoRow(t("下載流量 (RX)", "Received"), LiveTunnelMetrics.formatBytes(controller.metrics.rxBytes))
                         infoRow(t("上傳流量 (TX)", "Sent"), LiveTunnelMetrics.formatBytes(controller.metrics.txBytes))
-                        infoRow(t("最新握手", "Handshake"), handshakeText)
+                        infoRow(t("最新握手", "Handshake"), TunnelPresentation.handshakeText(latestHandshake: controller.metrics.latestHandshake, l10n: l10n))
                     }
 
-                    // Card 4: Split Apps Summary
                     cardBox(title: t("分流應用狀態", "Split-Tunnel Apps"), icon: "square.grid.2x2") {
                         let enabled = controller.enabledAppRules
                         let activeCount = enabled.filter { controller.runningAppStatuses[$0.path]?.isInVPNGroup == true }.count
@@ -196,14 +210,14 @@ struct DashboardView: View {
                         HStack(spacing: 8) {
                             Text(t("接通電源時防止 MacBook 合蓋休眠", "Prevent MacBook Lid-Close Sleep on AC Power"))
                                 .font(.callout.weight(.medium))
-                            Text(lidSleepBadgeText)
+                            Text(lidBadge.text)
                                 .font(.caption2)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(lidSleepBadgeColor.opacity(0.15), in: Capsule())
-                                .foregroundStyle(lidSleepBadgeColor)
+                                .background(lidBadge.tone.swiftUIColor.opacity(0.15), in: Capsule())
+                                .foregroundStyle(lidBadge.tone.swiftUIColor)
                         }
-                        Text(powerSourceDetailText)
+                        Text(TunnelPresentation.powerSummary(snapshot: controller.powerSnapshot, includeRestoreHint: true, l10n: l10n))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -251,129 +265,6 @@ struct DashboardView: View {
             Text(value)
                 .font(.caption.monospaced())
                 .lineLimit(1)
-        }
-    }
-
-    private var stateColor: Color {
-        switch controller.tunnelState {
-        case .connected: return .green
-        case .connecting, .disconnecting: return .orange
-        case .pausedTrustedWiFi: return .blue
-        case .killSwitchActive, .error: return .red
-        case .disconnected: return .gray
-        }
-    }
-
-    private var stateIcon: String {
-        switch controller.tunnelState {
-        case .connected: return "shield.checkered"
-        case .connecting, .disconnecting: return "arrow.triangle.2.circlepath"
-        case .pausedTrustedWiFi: return "wifi"
-        case .killSwitchActive: return "exclamationmark.shield.fill"
-        case .error: return "xmark.octagon.fill"
-        case .disconnected: return "shield.slash"
-        }
-    }
-
-    private var stateTitle: String {
-        let t = controller.l10n.t
-        switch controller.tunnelState {
-        case .connected: return t("WireGuard 隧道已連線", "Tunnel Connected")
-        case .connecting: return t("正在建立 WireGuard 隧道...", "Connecting...")
-        case .disconnecting: return t("正在關閉隧道...", "Disconnecting...")
-        case .pausedTrustedWiFi(let ssid): return t("已於信任 Wi-Fi（\(ssid)）自動暫停", "Paused on Trusted Wi-Fi (\(ssid))")
-        case .killSwitchActive: return t("斷網保護已啟動（Kill Switch）", "Kill Switch Active")
-        case .error: return t("連線發生錯誤", "Connection Error")
-        case .disconnected: return t("隧道未啟動", "Disconnected")
-        }
-    }
-
-    private var stateSubtitle: String {
-        let t = controller.l10n.t
-        switch controller.tunnelState {
-        case .connected:
-            let modeStr = controller.settings.routingMode == .perApp
-                ? t("按應用白名單分流（\(controller.enabledAppRules.count) 個應用）", "Per-App Split (\(controller.enabledAppRules.count) apps)")
-                : t("全域隧道模式（全機流量）", "Global Mode (All Traffic)")
-            return "\(controller.metrics.interfaceName) · \(modeStr) · DNS: \(controller.metrics.dnsMode.rawValue.uppercased())"
-        case .pausedTrustedWiFi:
-            return t("分流應用已自動放行直連，離開此 Wi-Fi 後將自動恢復隧道。", "Tagged apps are routed directly; tunnel resumes automatically on other networks.")
-        case .killSwitchActive(let reason):
-            return reason
-        case .error(let msg):
-            return msg
-        default:
-            return controller.selectedProfile.map { "\($0.name) · \($0.parsed.endpointDisplay)" }
-                ?? t("請先匯入 WireGuard .conf 配置檔", "Import a WireGuard .conf profile to begin")
-        }
-    }
-
-    private var currentNetworkLabel: String {
-        let t = controller.l10n.t
-        switch controller.networkMonitor.environment.kind {
-        case .wifi(let ssid): return ssid.map { "Wi-Fi (\($0))" } ?? t("Wi-Fi（名稱受定位限制）", "Wi-Fi (Redacted)")
-        case .ethernet: return t("有線網路", "Ethernet")
-        case .other: return t("其他網路", "Other")
-        case .offline: return t("離線", "Offline")
-        }
-    }
-
-    private var handshakeText: String {
-        let t = controller.l10n.t
-        guard let hs = controller.metrics.latestHandshake else { return "—" }
-        let sec = max(0, Int(Date().timeIntervalSince(hs)))
-        if sec < 60 { return t("\(sec) 秒前", "\(sec)s ago") }
-        return t("\(sec / 60) 分 \(sec % 60) 秒前", "\(sec / 60)m \(sec % 60)s ago")
-    }
-
-    private var lidSleepBadgeText: String {
-        let t = controller.l10n.t
-        if !controller.engineInstalled {
-            return t("需安裝引擎", "Engine Required")
-        }
-        if !controller.sleepPolicySupported {
-            return t("需更新引擎", "Upgrade Engine")
-        }
-        guard controller.settings.preventLidSleepOnAC else {
-            return t("未啟用", "Off")
-        }
-        if controller.lidSleepPreventionActive {
-            return t("防休眠生效中", "Awake Active")
-        }
-        if controller.powerSnapshot.source == .battery {
-            return t("電池模式已暫停", "Paused on Battery")
-        }
-        return t("等待接通電源", "Waiting for AC")
-    }
-
-    private var lidSleepBadgeColor: Color {
-        if !controller.engineInstalled || !controller.sleepPolicySupported {
-            return .orange
-        }
-        guard controller.settings.preventLidSleepOnAC else { return .secondary }
-        return controller.lidSleepPreventionActive ? .green : .orange
-    }
-
-    private var powerSourceDetailText: String {
-        let t = controller.l10n.t
-        let ps = controller.powerSnapshot
-        switch ps.source {
-        case .ac:
-            if let pct = ps.batteryPercent, ps.hasBattery {
-                return t("目前供電：電源轉接器 (AC · 電量 \(pct)%) · 拔除電源或結束程式將自動恢復正常休眠",
-                         "Power: AC Adapter (\(pct)%) · Normal sleep is restored automatically on battery or quit")
-            }
-            return t("目前供電：電源轉接器 (AC) · 拔除電源或結束程式將自動恢復正常休眠",
-                     "Power: AC Adapter · Normal sleep is restored automatically on battery or quit")
-        case .battery:
-            if let pct = ps.batteryPercent {
-                return t("目前供電：電池 (\(pct)%) · 接上電源後才會套用防合蓋休眠",
-                         "Power: Battery (\(pct)%) · Lid-close wake lock activates only when AC is connected")
-            }
-            return t("目前供電：電池 · 接上電源後才會套用防合蓋休眠",
-                     "Power: Battery · Lid-close wake lock activates only when AC is connected")
-        case .unknown:
-            return t("目前供電：狀態偵測中", "Power: Detecting source")
         }
     }
 }

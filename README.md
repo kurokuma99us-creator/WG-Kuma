@@ -73,8 +73,12 @@ cd app && swift test
 
 ## 安全模型與解除安裝
 
-- **最小權限安裝**：僅於首次啟用時透過 macOS 原生管理員授權安裝一次，將特權組件部署至 `root:wheel` 擁有的 `/Library/Application Support/WG-Kuma/engine` 並寫入嚴格限縮的 `/etc/sudoers.d/wg-kuma`。
-- **完整還原移除**：可隨時透過主視窗「DNS 與設定 → 徹底移除引擎」或執行引擎移除命令，完整清除 PF anchor、路由與 DNS 覆寫、休眠旗標、`wgk_*` 群組與 `sudoers` 規則（使用者配置檔 `~/.config/wg-kuma` 會被保留）。
+- **最小權限安裝**：僅於首次啟用時透過 macOS 原生管理員授權安裝一次，將單一編譯式 Swift 特權引擎（`wgkuma-engine`）與資料面組件部署至 `root:wheel` 擁有的 `/Library/Application Support/WG-Kuma/engine`，並寫入嚴格限縮 9 個執行期子命令的 `/etc/sudoers.d/wg-kuma`（不含 `install`/`uninstall`）。
+- **完整還原移除**：可隨時透過主視窗「DNS 與設定 → 徹底移除引擎」或於終端機執行：
+  ```bash
+  sudo "/Library/Application Support/WG-Kuma/engine/bin/wgkuma-engine" uninstall "$USER"
+  ```
+  完整清除 PF anchor、路由與 DNS 覆寫、休眠旗標、`wgk_*` 群組與 `sudoers` 規則（使用者配置檔 `~/.config/wg-kuma` 會被保留）。
 
 ---
 

@@ -99,8 +99,7 @@ struct ProfilesView: View {
                             .textFieldStyle(.roundedBorder)
                         if let current = selectedProfile, !ui.isCreatingNew {
                             Button(t("設為目前配置", "Set Active")) {
-                                controller.settings.selectedProfileId = current.id
-                                controller.saveSettings()
+                                controller.selectProfile(current.id)
                             }
                             .disabled(controller.settings.selectedProfileId == current.id)
 

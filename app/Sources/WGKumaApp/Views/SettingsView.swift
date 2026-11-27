@@ -13,10 +13,19 @@ struct SettingsView: View {
     @StateObject private var ui = SettingsUIState()
 
     var body: some View {
-        let t = controller.l10n.t
+        let l10n = controller.l10n
+        let t = l10n.t
+        let sleepBadge = TunnelPresentation.lidSleepBadge(
+            engineInstalled: controller.engineInstalled,
+            sleepPolicySupported: controller.sleepPolicySupported,
+            featureEnabled: controller.settings.preventLidSleepOnAC,
+            active: controller.lidSleepPreventionActive,
+            powerSource: controller.powerSnapshot.source,
+            l10n: l10n
+        )
+
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                // DNS & DDNS Section
                 VStack(alignment: .leading, spacing: 12) {
                     Label(t("DNS 分流與 Endpoint DDNS 更新", "DNS Routing & Endpoint DDNS"), systemImage: "network.badge.shield.half.filled")
                         .font(.headline)
@@ -50,8 +59,7 @@ struct SettingsView: View {
                             TextField("home.arpa, corp.internal", text: $ui.splitDomainsText)
                                 .textFieldStyle(.roundedBorder)
                             Button(t("套用", "Apply")) {
-                                controller.settings.splitDNSDomains = parseCSV(ui.splitDomainsText)
-                                Task { await controller.applyLiveDNSConfig() }
+                                Task { await controller.updateSplitDNSDomains(parseCSV(ui.splitDomainsText)) }
                             }
                         }
                     }
@@ -64,8 +72,7 @@ struct SettingsView: View {
                             TextField("ddns.example.com, local", text: $ui.bypassDomainsText)
                                 .textFieldStyle(.roundedBorder)
                             Button(t("套用", "Apply")) {
-                                controller.settings.bypassDNSDomains = parseCSV(ui.bypassDomainsText)
-                                Task { await controller.applyLiveDNSConfig() }
+                                Task { await controller.updateBypassDNSDomains(parseCSV(ui.bypassDomainsText)) }
                             }
                         }
                     }
@@ -79,10 +86,7 @@ struct SettingsView: View {
                             "\(controller.settings.ddnsCheckIntervalSeconds)s",
                             value: Binding(
                                 get: { controller.settings.ddnsCheckIntervalSeconds },
-                                set: { val in
-                                    controller.settings.ddnsCheckIntervalSeconds = val
-                                    controller.saveSettings()
-                                }
+                                set: { val in controller.setDDNSCheckInterval(val) }
                             ),
                             in: 15...3600,
                             step: 15
@@ -92,7 +96,6 @@ struct SettingsView: View {
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
 
-                // Kill Switch & General Preferences
                 VStack(alignment: .leading, spacing: 12) {
                     Label(t("入站連入、內網網段與斷網保護", "Inbound Access, Subnets & Kill Switch"), systemImage: "gearshape.2")
                         .font(.headline)
@@ -104,7 +107,7 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(t("允許透過隧道連入這台 Mac（SSH / 螢幕共享 / Ping）", "Allow Inbound Connections to This Mac via Tunnel (SSH / VNC / Ping)"))
                             Text(t(
-                                "按應用分流模式下，自動將從本機隧道 IP 回覆的封包原路送回 utun，讓外部裝置（如你的 Windows）隨時可 SSH 連入這台 Mac。",
+                                "按應用分流模式下，自動將從本機隧道 IP 回覆的封包原路送回 utun，讓外部裝置隨時可 SSH 連入這台 Mac。",
                                 "Automatically routes replies from this Mac's tunnel IP back through utun in Per-App mode so remote peers can SSH/VNC into this Mac."
                             ))
                             .font(.caption)
@@ -113,15 +116,14 @@ struct SettingsView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(t("白名單模式額外走隧道的內網網段（選填，以逗號分隔，如 192.168.50.0/24, 10.6.0.0/24）", "Extra Tunnel Subnets in Per-App Mode (optional CIDRs, e.g. 192.168.50.0/24, 10.6.0.0/24)"))
+                        Text(t("白名單模式額外走隧道的內網網段（選填，以逗號分隔，如 192.168.1.0/24, 10.0.0.0/24）", "Extra Tunnel Subnets in Per-App Mode (optional CIDRs, e.g. 192.168.1.0/24, 10.0.0.0/24)"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack {
-                            TextField("192.168.50.0/24, 10.6.0.0/24", text: $ui.tunnelSubnetsText)
+                            TextField("192.168.1.0/24, 10.0.0.0/24", text: $ui.tunnelSubnetsText)
                                 .textFieldStyle(.roundedBorder)
                             Button(t("套用", "Apply")) {
-                                controller.settings.tunnelSubnets = parseCSV(ui.tunnelSubnetsText)
-                                Task { await controller.applyLiveDNSConfig() }
+                                Task { await controller.updateTunnelSubnets(parseCSV(ui.tunnelSubnetsText)) }
                             }
                         }
                     }
@@ -141,10 +143,7 @@ struct SettingsView: View {
                         Spacer()
                         Picker("", selection: Binding(
                             get: { controller.settings.manualDisconnectPolicy },
-                            set: { p in
-                                controller.settings.manualDisconnectPolicy = p
-                                controller.saveSettings()
-                            }
+                            set: { p in controller.setManualDisconnectPolicy(p) }
                         )) {
                             Text(t("自動放行直連（免重開 App）", "Release to Direct")).tag(ManualDisconnectPolicy.releaseDirect)
                             Text(t("維持 Kill Switch 阻斷", "Keep Kill Switch")).tag(ManualDisconnectPolicy.keepKillSwitch)
@@ -163,10 +162,7 @@ struct SettingsView: View {
                         Spacer()
                         Picker("", selection: Binding(
                             get: { controller.settings.language },
-                            set: { lang in
-                                controller.settings.language = lang
-                                controller.saveSettings()
-                            }
+                            set: { lang in controller.setLanguage(lang) }
                         )) {
                             Text(t("跟隨系統", "System Default")).tag(AppLanguage.system)
                             Text("繁體中文").tag(AppLanguage.zhHant)
@@ -179,7 +175,6 @@ struct SettingsView: View {
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
 
-                // Power & Clamshell Sleep Section
                 VStack(alignment: .leading, spacing: 12) {
                     Label(t("電源與合蓋防休眠", "Power & Clamshell Sleep"), systemImage: "bolt.fill")
                         .font(.headline)
@@ -205,28 +200,28 @@ struct SettingsView: View {
                     )
 
                     HStack(spacing: 10) {
-                        Image(systemName: powerSourceIcon)
+                        Image(systemName: TunnelPresentation.powerSourceIcon(for: controller.powerSnapshot.source))
                             .foregroundStyle(controller.powerSnapshot.source == .ac ? .green : .orange)
-                        Text(powerSourceStatusText)
+                        Text(TunnelPresentation.powerSummary(snapshot: controller.powerSnapshot, includeRestoreHint: false, l10n: l10n))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Text(sleepPolicyStateLabel)
+                        Text(sleepBadge.text)
                             .font(.caption2)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(sleepPolicyStateColor.opacity(0.16), in: Capsule())
-                            .foregroundStyle(sleepPolicyStateColor)
+                            .background(sleepBadge.tone.swiftUIColor.opacity(0.16), in: Capsule())
+                            .foregroundStyle(sleepBadge.tone.swiftUIColor)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
 
-                    if controller.engineInstalled && !controller.sleepPolicySupported {
+                    if controller.engineNeedsUpgrade {
                         HStack(spacing: 8) {
                             Image(systemName: "arrow.up.circle.fill")
                                 .foregroundStyle(.orange)
-                            Text(t("需要更新特權引擎至最新版本才能免密碼控制合蓋休眠策略。", "Upgrade the privileged engine to enable passwordless lid-close sleep control."))
+                            Text(t("需要更新特權引擎至 v\(EngineConstants.engineVersion) 才能使用最新原生引擎與合蓋休眠控制。", "Upgrade the privileged engine to v\(EngineConstants.engineVersion) to enable native engine and lid-close sleep control."))
                                 .font(.caption)
                             Spacer()
                             Button(t("立即更新引擎", "Upgrade Engine")) {
@@ -242,7 +237,6 @@ struct SettingsView: View {
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
 
-                // Privileged Engine Lifecycle
                 VStack(alignment: .leading, spacing: 10) {
                     Label(t("特權引擎管理", "Privileged Engine"), systemImage: "lock.shield")
                         .font(.headline)
@@ -250,10 +244,10 @@ struct SettingsView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(controller.engineInstalled
-                                 ? t("狀態：已安裝（版本 \(controller.engine.installedVersion() ?? "?")）", "Status: Installed (v\(controller.engine.installedVersion() ?? "?"))")
-                                 : t("狀態：尚未安裝", "Status: Not Installed"))
+                                 ? t("狀態：已安裝（v\(controller.engine.installedVersion() ?? "?") · Swift 原生引擎）", "Status: Installed (v\(controller.engine.installedVersion() ?? "?") · Native Swift Engine)")
+                                 : t("狀態：尚未安裝或需升級", "Status: Not Installed / Upgrade Required"))
                                 .font(.callout.weight(.medium))
-                            Text("/Library/Application Support/WG-Kuma/engine · Anchor: com.apple/wg-kuma")
+                            Text("\(EngineConstants.installedEngineBinary) · Anchor: \(EngineConstants.pfAnchor)")
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
                         }
@@ -264,7 +258,7 @@ struct SettingsView: View {
                         }
                         .disabled(controller.isBusy)
 
-                        if controller.engineInstalled {
+                        if controller.engineInstalled || controller.engineNeedsUpgrade {
                             Button(t("徹底移除引擎", "Uninstall Engine"), role: .destructive) {
                                 ui.showUninstallConfirm = true
                             }
@@ -302,60 +296,5 @@ struct SettingsView: View {
         raw.split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .filter { !$0.isEmpty }
-    }
-
-    private var powerSourceIcon: String {
-        switch controller.powerSnapshot.source {
-        case .ac: return "bolt.fill"
-        case .battery: return "battery.50"
-        case .unknown: return "questionmark.circle"
-        }
-    }
-
-    private var powerSourceStatusText: String {
-        let t = controller.l10n.t
-        let ps = controller.powerSnapshot
-        switch ps.source {
-        case .ac:
-            if let pct = ps.batteryPercent, ps.hasBattery {
-                return t("目前供電：已接通電源（AC · 電量 \(pct)%）", "Current Power: AC Adapter (\(pct)%)")
-            }
-            return t("目前供電：已接通電源（AC）", "Current Power: AC Adapter")
-        case .battery:
-            if let pct = ps.batteryPercent {
-                return t("目前供電：電池供電（電量 \(pct)%）", "Current Power: Battery (\(pct)%)")
-            }
-            return t("目前供電：電池供電", "Current Power: Battery")
-        case .unknown:
-            return t("目前供電：未知", "Current Power: Unknown")
-        }
-    }
-
-    private var sleepPolicyStateLabel: String {
-        let t = controller.l10n.t
-        if !controller.engineInstalled {
-            return t("未安裝引擎", "No Engine")
-        }
-        if !controller.sleepPolicySupported {
-            return t("需更新引擎", "Upgrade Required")
-        }
-        guard controller.settings.preventLidSleepOnAC else {
-            return t("正常休眠", "Normal Sleep")
-        }
-        if controller.lidSleepPreventionActive {
-            return t("防休眠生效中", "Awake Active")
-        }
-        if controller.powerSnapshot.source == .battery {
-            return t("待機（電池模式已還原休眠）", "Standby (Battery)")
-        }
-        return t("等待接通電源", "Waiting for AC")
-    }
-
-    private var sleepPolicyStateColor: Color {
-        if !controller.engineInstalled || !controller.sleepPolicySupported {
-            return .orange
-        }
-        guard controller.settings.preventLidSleepOnAC else { return .secondary }
-        return controller.lidSleepPreventionActive ? .green : .orange
     }
 }

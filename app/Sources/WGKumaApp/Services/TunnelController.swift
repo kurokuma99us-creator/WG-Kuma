@@ -8,41 +8,42 @@ struct PendingRelaunchPrompt: Identifiable {
     let rule: AppRule
 }
 
+/// Thin `@MainActor` facade coordinating WG-Kuma's domain coordinators and exposing
+/// unidirectional intent methods for SwiftUI views.
 @MainActor
 final class TunnelController: ObservableObject {
-    @Published var settings: AppSettings
-    @Published var profiles: [WireGuardProfile] = []
-    @Published var discoveredApps: [DiscoveredApp] = []
-    @Published var tunnelState: TunnelState = .disconnected
-    @Published var metrics: LiveTunnelMetrics = LiveTunnelMetrics()
-    @Published var engineInstalled: Bool = false
-    @Published var engineNeedsUpgrade: Bool = false
-    @Published var sleepPolicySupported: Bool = false
-    @Published var powerSnapshot: PowerSnapshot = PowerSnapshot()
-    @Published var lidSleepPreventionActive: Bool = false
-    @Published var isUpdatingSleepPolicy: Bool = false
-    @Published var logs: [LogEntry] = []
-    @Published var isBusy: Bool = false
+    @Published private(set) var settings: AppSettings
+    @Published private(set) var profiles: [WireGuardProfile] = []
+    @Published private(set) var discoveredApps: [DiscoveredApp] = []
+    @Published private(set) var tunnelState: TunnelState = .disconnected
+    @Published private(set) var metrics: LiveTunnelMetrics = LiveTunnelMetrics()
+    @Published private(set) var engineInstalled: Bool = false
+    @Published private(set) var engineNeedsUpgrade: Bool = false
+    @Published private(set) var sleepPolicySupported: Bool = false
+    @Published private(set) var powerSnapshot: PowerSnapshot = PowerSnapshot()
+    @Published private(set) var lidSleepPreventionActive: Bool = false
+    @Published private(set) var isUpdatingSleepPolicy: Bool = false
+    @Published private(set) var logs: [LogEntry] = []
+    @Published private(set) var isBusy: Bool = false
     @Published var lastErrorMessage: String?
     @Published var pendingRelaunch: PendingRelaunchPrompt?
-    @Published var runningAppStatuses: [String: RunningAppStatus] = [:]
+    @Published private(set) var runningAppStatuses: [String: RunningAppStatus] = [:]
+    @Published private(set) var isManualAutoTunnelOverrideActive: Bool = false
 
-    let engine = EngineClient()
-    let profileStore = ProfileStore()
-    let appDiscovery = AppDiscoveryService()
-    let networkMonitor = NetworkMonitor()
-    let powerMonitor = PowerMonitor()
-    let ddnsMonitor = DDNSMonitor()
+    let engine: EngineControlling
+    let profileStore: ProfileStoring
+    let appDiscovery: AppDiscovering
+    let networkMonitor: NetworkMonitor
+    let powerMonitor: PowerMonitor
 
-    @Published private(set) var autoTunnelSM = AutoTunnelStateMachine()
-
-    private let settingsURL: URL
-    private var statusPollTask: Task<Void, Never>?
-    private var isCheckingDDNS = false
-    private var lastStaleCheckAt: Date = .distantPast
-    private var needsSleepPolicyReconcile = false
-    private var pendingPreviousPowerSource: PowerSource?
+    private let settingsStore: SettingsStore
+    private let lifecycle: TunnelLifecycleCoordinator
+    private let autoTunnel: AutoTunnelCoordinator
+    private let splitApps: SplitAppsCoordinator
+    private let sleepPolicy: SleepPolicyCoordinator
     private var terminateObserver: NSObjectProtocol?
+
+    private static let isoFormatter = ISO8601DateFormatter()
 
     var l10n: L10n { L10n(language: settings.language) }
 
@@ -57,17 +58,34 @@ final class TunnelController: ObservableObject {
         settings.appRules.filter(\.enabled)
     }
 
-    init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("WG-Kuma", isDirectory: true)
-        try? FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
-        self.settingsURL = appSupport.appendingPathComponent("settings.json")
+    init(
+        engine: EngineControlling = EngineClient(),
+        profileStore: ProfileStoring = ProfileStore(),
+        appDiscovery: AppDiscovering = AppDiscoveryService(),
+        networkMonitor: NetworkMonitor? = nil,
+        powerMonitor: PowerMonitor? = nil,
+        ddnsMonitor: DDNSMonitor? = nil,
+        settingsStore: SettingsStore? = nil
+    ) {
+        let netMon = networkMonitor ?? NetworkMonitor()
+        let pwrMon = powerMonitor ?? PowerMonitor()
+        let ddnsMon = ddnsMonitor ?? DDNSMonitor()
+        let store = settingsStore ?? SettingsStore()
+        self.engine = engine
+        self.profileStore = profileStore
+        self.appDiscovery = appDiscovery
+        self.networkMonitor = netMon
+        self.powerMonitor = pwrMon
+        self.settingsStore = store
+        self.lifecycle = TunnelLifecycleCoordinator(engine: engine, ddnsMonitor: ddnsMon)
+        self.autoTunnel = AutoTunnelCoordinator()
+        self.splitApps = SplitAppsCoordinator(engine: engine, appDiscovery: appDiscovery)
+        self.sleepPolicy = SleepPolicyCoordinator(engine: engine)
+        self.settings = store.load()
 
-        if let data = try? Data(contentsOf: settingsURL),
-           let decoded = try? JSONDecoder().decode(AppSettings.self, from: data) {
-            self.settings = decoded
-        } else {
-            self.settings = AppSettings()
+        self.sleepPolicy.onStateChanged = { [weak self] active, updating in
+            self?.lidSleepPreventionActive = active
+            self?.isUpdatingSleepPolicy = updating
         }
 
         refreshEngineInstallation()
@@ -76,27 +94,126 @@ final class TunnelController: ObservableObject {
         configureMonitors()
         registerTerminationCleanup()
 
-        Task {
-            await syncInitialStatus()
-            startStatusPolling()
+        Task { [weak self] in
+            guard let controller = self else { return }
+            await controller.syncInitialStatus()
+            controller.lifecycle.startStatusPolling { [weak controller] in
+                await controller?.pollTunnelHealth()
+            }
         }
     }
 
-    func saveSettings() {
-        if let data = try? JSONEncoder().encode(settings) {
-            try? data.write(to: settingsURL, options: .atomic)
+    // MARK: - Persistence & Logging
+
+    private func persistSettings() {
+        do {
+            try settingsStore.save(settings)
+        } catch {
+            log(.app, .warning, "Failed saving settings: \(error.localizedDescription)")
         }
         networkMonitor.debounceSeconds = settings.autoTunnel.debounceSeconds
-        ddnsMonitor.updateInterval(settings.ddnsCheckIntervalSeconds)
+        lifecycle.updateDDNSInterval(settings.ddnsCheckIntervalSeconds)
     }
 
     func log(_ category: LogCategory, _ level: LogLevel = .info, _ message: String) {
-        let entry = LogEntry(category: category, level: level, message: message)
-        logs.append(entry)
+        logs.append(LogEntry(category: category, level: level, message: message))
         if logs.count > 500 {
             logs.removeFirst(logs.count - 500)
         }
     }
+
+    func clearLogs() {
+        logs.removeAll()
+    }
+
+    func dismissError() {
+        lastErrorMessage = nil
+    }
+
+    func exportLogsText() -> String {
+        logs.map { "[\(Self.isoFormatter.string(from: $0.timestamp))] [\($0.category.rawValue)] [\($0.level.rawValue)] \($0.message)" }
+            .joined(separator: "\n")
+    }
+
+    // MARK: - Unidirectional Settings Intents
+
+    func selectProfile(_ profileId: String) {
+        settings.selectedProfileId = profileId
+        persistSettings()
+    }
+
+    func setAutoRelaunchRunningApps(_ enabled: Bool) {
+        settings.autoRelaunchRunningApps = enabled
+        persistSettings()
+    }
+
+    func setDDNSCheckInterval(_ seconds: Int) {
+        settings.ddnsCheckIntervalSeconds = max(15, min(3600, seconds))
+        persistSettings()
+    }
+
+    func setManualDisconnectPolicy(_ policy: ManualDisconnectPolicy) {
+        settings.manualDisconnectPolicy = policy
+        persistSettings()
+    }
+
+    func setLanguage(_ language: AppLanguage) {
+        settings.language = language
+        persistSettings()
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try LaunchAtLoginService.setEnabled(enabled)
+            settings.launchAtLogin = enabled
+            persistSettings()
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            log(.app, .warning, "Launch at login update failed: \(error.localizedDescription)")
+        }
+    }
+
+    func setAutoTunnelEnabled(_ enabled: Bool) {
+        settings.autoTunnel.enabled = enabled
+        persistSettings()
+        Task { await evaluateAutoTunnel(for: networkMonitor.environment) }
+    }
+
+    func setAutoTunnelDefaultProfile(_ profileId: String) {
+        settings.autoTunnel.defaultProfileId = profileId
+        persistSettings()
+    }
+
+    func setAutoTunnelConnectOnEthernet(_ enabled: Bool) {
+        settings.autoTunnel.connectOnEthernet = enabled
+        persistSettings()
+        Task { await evaluateAutoTunnel(for: networkMonitor.environment) }
+    }
+
+    func setAutoTunnelCaseInsensitive(_ enabled: Bool) {
+        settings.autoTunnel.caseInsensitiveMatching = enabled
+        persistSettings()
+    }
+
+    func updateSplitDNSDomains(_ domains: [String]) async {
+        settings.splitDNSDomains = domains
+        persistSettings()
+        await applyLiveRoutingAndDNSConfig(reapplyPF: false)
+    }
+
+    func updateBypassDNSDomains(_ domains: [String]) async {
+        settings.bypassDNSDomains = domains
+        persistSettings()
+        await applyLiveRoutingAndDNSConfig(reapplyPF: false)
+    }
+
+    func updateTunnelSubnets(_ subnets: [String]) async {
+        settings.tunnelSubnets = subnets
+        persistSettings()
+        await applyLiveRoutingAndDNSConfig(reapplyPF: false)
+    }
+
+    // MARK: - Bootstrap & Monitors
 
     func refreshEngineInstallation() {
         engineInstalled = engine.isEngineInstalled()
@@ -112,29 +229,23 @@ final class TunnelController: ObservableObject {
         if settings.autoTunnel.defaultProfileId == nil {
             settings.autoTunnel.defaultProfileId = settings.selectedProfileId
         }
-        saveSettings()
+        persistSettings()
     }
 
     func refreshInstalledApps() {
-        discoveredApps = appDiscovery.discoverInstalledApps()
+        discoveredApps = splitApps.discoverInstalledApps()
         refreshRunningAppStatuses()
     }
 
     func refreshRunningAppStatuses() {
-        var map: [String: RunningAppStatus] = [:]
-        for rule in settings.appRules {
-            map[rule.path] = appDiscovery.runningStatus(for: rule)
-        }
-        runningAppStatuses = map
+        runningAppStatuses = splitApps.runningStatuses(for: settings.appRules)
     }
 
     private func configureMonitors() {
         networkMonitor.debounceSeconds = settings.autoTunnel.debounceSeconds
         networkMonitor.onEnvironmentDebounced = { [weak self] env in
             guard let self else { return }
-            Task { @MainActor in
-                await self.handleNetworkChange(env)
-            }
+            Task { @MainActor in await self.handleNetworkChange(env) }
         }
         networkMonitor.onSystemWake = { [weak self] in
             guard let self else { return }
@@ -201,17 +312,6 @@ final class TunnelController: ObservableObject {
         }
     }
 
-    private func startStatusPolling() {
-        statusPollTask?.cancel()
-        statusPollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard !Task.isCancelled, let self else { break }
-                await self.pollTunnelHealth()
-            }
-        }
-    }
-
     private func pollTunnelHealth() async {
         refreshRunningAppStatuses()
         let prevPowerSource = powerSnapshot.source
@@ -231,7 +331,6 @@ final class TunnelController: ObservableObject {
             metrics.lastDDNSMessage = prevDDNSMessage
 
             if tunnelState.isConnected && !st.tunnelUp {
-                // Unexpected drop! Activate Kill Switch immediately and try recovering.
                 log(.tunnel, .error, "Tunnel dropped unexpectedly; enforcing Kill Switch")
                 await enforceKillSwitch(reason: l10n.t("隧道意外中斷，已啟動斷網保護", "Tunnel dropped unexpectedly; Kill Switch active"))
                 await attemptAutoReconnect()
@@ -239,20 +338,15 @@ final class TunnelController: ObservableObject {
             }
 
             if st.tunnelUp && tunnelState.isConnected {
-                // Detect stale WireGuard handshake (>150s) -> trigger DDNS endpoint refresh
-                if let hs = st.latestHandshake,
-                   Date().timeIntervalSince(hs) > 150,
-                   Date().timeIntervalSince(lastStaleCheckAt) > 30 {
-                    lastStaleCheckAt = Date()
+                if lifecycle.shouldTriggerStaleHandshakeCheck(latestHandshake: st.latestHandshake) {
                     log(.ddns, .warning, "WireGuard handshake stale (>150s); checking Endpoint DDNS")
                     await checkDDNSNow(reason: "stale-handshake")
                 }
 
-                // Re-assert PF rules if external tool disabled PF while per-app mode needs PF
                 let needsPF = !enabledAppRules.isEmpty || settings.allowInboundTunnel
                 if settings.routingMode == .perApp && needsPF && (!st.pfEnabled || (!enabledAppRules.isEmpty && st.anchorGroups.isEmpty)) {
                     log(.pf, .warning, "PF policy drift detected; re-applying split-tunnel rules")
-                    try? await applyCurrentPFRules(blocksOnly: false)
+                    try? await lifecycle.applyPFRules(settings: settings, enabledGroups: enabledAppRules.map(\.groupName), blocksOnly: false, log: log)
                 }
             }
         } catch {
@@ -281,12 +375,12 @@ final class TunnelController: ObservableObject {
         isBusy = true
         lastErrorMessage = nil
         defer { isBusy = false }
-        ddnsMonitor.stop()
+        lifecycle.stopDDNSMonitor()
         do {
             let out = try await engine.uninstallEngine()
             tunnelState = .disconnected
             metrics = LiveTunnelMetrics()
-            lidSleepPreventionActive = false
+            sleepPolicy.resetLocalState()
             refreshEngineInstallation()
             log(.app, .info, "Engine uninstalled: \(out)")
         } catch {
@@ -295,7 +389,7 @@ final class TunnelController: ObservableObject {
         }
     }
 
-    // MARK: - Lid-Close Sleep Prevention (AC Power)
+    // MARK: - Lid-Close Sleep Prevention
 
     func setPreventLidSleepOnAC(_ enabled: Bool) async {
         if enabled && !engineInstalled {
@@ -310,95 +404,29 @@ final class TunnelController: ObservableObject {
             return
         }
         settings.preventLidSleepOnAC = enabled
-        saveSettings()
+        persistSettings()
         powerMonitor.refreshNow()
         powerSnapshot = powerMonitor.snapshot
         await reconcileLidSleepPolicy(previousPowerSource: nil)
     }
 
     func syncSleepPolicyStatus() async {
-        guard engineInstalled, sleepPolicySupported else {
-            lidSleepPreventionActive = false
-            return
-        }
-        do {
-            let st = try await engine.fetchSleepPolicyStatus()
-            // Treat as active only when SleepDisabled=1, managed by WG-Kuma, AND watchdog is alive
-            // (so a missing watchdog on AC triggers a clean re-enable with fresh watchdog).
-            if (st.isManagedAndActive || st.managed) && (!settings.preventLidSleepOnAC || powerSnapshot.source != .ac) {
-                lidSleepPreventionActive = true
-            } else {
-                lidSleepPreventionActive = st.isManagedAndActive && st.watchdogRunning
-            }
-            await reconcileLidSleepPolicy(previousPowerSource: nil)
-        } catch {
-            // Silent on transient status query failures
-        }
+        await sleepPolicy.syncStatus(
+            featureEnabled: settings.preventLidSleepOnAC,
+            currentPowerSource: powerSnapshot.source,
+            log: log,
+            onError: { [weak self] msg in self?.lastErrorMessage = msg }
+        )
     }
 
     func reconcileLidSleepPolicy(previousPowerSource: PowerSource?) async {
-        guard engineInstalled, sleepPolicySupported else {
-            lidSleepPreventionActive = false
-            return
-        }
-        if isUpdatingSleepPolicy {
-            needsSleepPolicyReconcile = true
-            if previousPowerSource != nil {
-                pendingPreviousPowerSource = previousPowerSource
-            }
-            return
-        }
-
-        isUpdatingSleepPolicy = true
-        defer { isUpdatingSleepPolicy = false }
-
-        var prevSource = previousPowerSource
-        while true {
-            needsSleepPolicyReconcile = false
-            let currentSource = powerSnapshot.source
-            let action = LidSleepPolicy.evaluate(
-                featureEnabled: settings.preventLidSleepOnAC,
-                powerSource: currentSource,
-                currentlyActive: lidSleepPreventionActive,
-                previousPowerSource: prevSource
-            )
-
-            switch action {
-            case .noChange:
-                break
-
-            case .enable(let reason):
-                do {
-                    let st = try await engine.enableLidSleepPrevention(appPID: ProcessInfo.processInfo.processIdentifier)
-                    lidSleepPreventionActive = st.isManagedAndActive
-                    if st.isManagedAndActive {
-                        log(.power, .info, "Lid-close sleep prevention enabled on AC power (\(reason))")
-                    } else {
-                        log(.power, .info, "Lid-close sleep prevention skipped (power=\(st.powerSource.rawValue))")
-                    }
-                } catch {
-                    lastErrorMessage = error.localizedDescription
-                    log(.power, .error, "Enable lid-sleep prevention failed: \(error.localizedDescription)")
-                }
-
-            case .disable(let sleepIfLidClosed, let reason):
-                do {
-                    let st = try await engine.disableLidSleepPrevention(sleepIfLidClosed: sleepIfLidClosed)
-                    lidSleepPreventionActive = st.isManagedAndActive
-                    log(.power, .info, "Normal lid-close sleep restored (\(reason)\(sleepIfLidClosed ? ", sleep-if-closed" : ""))")
-                } catch {
-                    lastErrorMessage = error.localizedDescription
-                    log(.power, .error, "Disable lid-sleep prevention failed: \(error.localizedDescription)")
-                }
-            }
-
-            if needsSleepPolicyReconcile {
-                prevSource = pendingPreviousPowerSource
-                pendingPreviousPowerSource = nil
-                continue
-            }
-            break
-        }
+        await sleepPolicy.reconcile(
+            featureEnabled: settings.preventLidSleepOnAC,
+            powerSourceProvider: { [weak self] in self?.powerSnapshot.source ?? .unknown },
+            previousPowerSource: previousPowerSource,
+            log: log,
+            onError: { [weak self] msg in self?.lastErrorMessage = msg }
+        )
     }
 
     // MARK: - Connect / Disconnect
@@ -413,7 +441,8 @@ final class TunnelController: ObservableObject {
 
     func connectManual(profileId: String? = nil) async {
         if settings.autoTunnel.enabled {
-            autoTunnelSM.recordManualOverride(for: networkMonitor.environment)
+            autoTunnel.recordManualOverride(for: networkMonitor.environment)
+            isManualAutoTunnelOverrideActive = autoTunnel.isManualOverrideActive
         }
         let targetId = profileId ?? selectedProfile?.id
         guard let targetId else {
@@ -421,13 +450,14 @@ final class TunnelController: ObservableObject {
             return
         }
         settings.selectedProfileId = targetId
-        saveSettings()
+        persistSettings()
         await connectInternal(profileId: targetId, reason: "manual")
     }
 
     func disconnectManual() async {
         if settings.autoTunnel.enabled {
-            autoTunnelSM.recordManualOverride(for: networkMonitor.environment)
+            autoTunnel.recordManualOverride(for: networkMonitor.environment)
+            isManualAutoTunnelOverrideActive = autoTunnel.isManualOverrideActive
         }
         let releaseDirect = (settings.manualDisconnectPolicy == .releaseDirect)
         await disconnectInternal(
@@ -449,25 +479,13 @@ final class TunnelController: ObservableObject {
         defer { isBusy = false }
 
         do {
-            log(.tunnel, .info, "Connecting profile '\(profileId)' (\(reason)) mode=\(settings.routingMode.rawValue) dns=\(settings.dnsMode.rawValue)")
-
-            // Ensure Unix groups exist for enabled apps before bringing up PF rules
-            for rule in enabledAppRules {
-                _ = try await engine.ensureGroup(rule.groupName)
-            }
-
-            let out = try await engine.up(
+            metrics = try await lifecycle.connect(
                 profileId: profileId,
-                mode: settings.routingMode,
-                dnsMode: settings.dnsMode,
-                splitDomains: settings.splitDNSDomains,
-                bypassDomains: settings.bypassDNSDomains,
-                tunnelSubnets: settings.tunnelSubnets
+                reason: reason,
+                settings: settings,
+                enabledRules: enabledAppRules,
+                log: log
             )
-            log(.tunnel, .info, out.trimmingCharacters(in: .whitespacesAndNewlines))
-
-            try await applyCurrentPFRules(blocksOnly: false)
-            metrics = try await engine.fetchStatus()
             tunnelState = .connected
             startDDNSMonitor()
         } catch {
@@ -483,25 +501,16 @@ final class TunnelController: ObservableObject {
         isBusy = true
         lastErrorMessage = nil
         tunnelState = .disconnecting
-        ddnsMonitor.stop()
         defer { isBusy = false }
 
         do {
-            // If keeping Kill Switch, lock PF to --blocks-only BEFORE taking down utunN so no packet leaks
-            if !releaseDirect && settings.routingMode == .perApp && !enabledAppRules.isEmpty {
-                try await applyCurrentPFRules(blocksOnly: true)
-            }
-
-            let out = try await engine.down()
-            log(.tunnel, .info, "Disconnected (\(reason)): \(out.trimmingCharacters(in: .whitespacesAndNewlines))")
-
-            if releaseDirect {
-                // Release PF anchor so already-open tagged apps seamlessly use direct Wi-Fi!
-                _ = try await engine.applyRoutes(groups: [], blocksOnly: false, localNetwork: false)
-                log(.pf, .info, "PF anchor cleared; tagged apps switched to direct network")
-            }
-
-            metrics = (try? await engine.fetchStatus()) ?? LiveTunnelMetrics()
+            metrics = try await lifecycle.disconnect(
+                releaseDirect: releaseDirect,
+                reason: reason,
+                settings: settings,
+                enabledRules: enabledAppRules,
+                log: log
+            )
             if let trustedSSID {
                 tunnelState = .pausedTrustedWiFi(ssid: trustedSSID)
             } else if !releaseDirect && !enabledAppRules.isEmpty {
@@ -517,161 +526,93 @@ final class TunnelController: ObservableObject {
     }
 
     private func enforceKillSwitch(reason: String) async {
-        ddnsMonitor.stop()
+        lifecycle.stopDDNSMonitor()
         if settings.routingMode == .perApp && !enabledAppRules.isEmpty {
-            try? await applyCurrentPFRules(blocksOnly: true)
+            try? await lifecycle.applyPFRules(settings: settings, enabledGroups: enabledAppRules.map(\.groupName), blocksOnly: true, log: log)
         }
         tunnelState = .killSwitchActive(reason: reason)
     }
 
     private func attemptAutoReconnect() async {
         guard let pid = selectedProfile?.id else { return }
-        // Don't fight a trusted Wi-Fi transition
-        if settings.autoTunnel.enabled {
-            let env = networkMonitor.environment
-            if let ssid = env.currentSSID,
-               GlobMatcher.matchesAny(ssid, patterns: settings.autoTunnel.trustedSSIDs, caseInsensitive: settings.autoTunnel.caseInsensitiveMatching) {
-                await disconnectInternal(releaseDirect: true, trustedSSID: ssid, reason: "trusted-wifi-recovery")
-                return
-            }
+        if let ssid = networkMonitor.environment.currentSSID,
+           autoTunnel.isTrustedWiFi(ssid, config: settings.autoTunnel) {
+            await disconnectInternal(releaseDirect: true, trustedSSID: ssid, reason: "trusted-wifi-recovery")
+            return
         }
         try? await Task.sleep(nanoseconds: 2_000_000_000)
         await connectInternal(profileId: pid, reason: "auto-reconnect")
     }
 
-    // MARK: - Routing Mode, DNS Mode & PF Rules
+    // MARK: - Routing Mode, DNS & DDNS
 
     func setRoutingMode(_ newMode: RoutingMode) async {
         guard newMode != settings.routingMode else { return }
         settings.routingMode = newMode
-        saveSettings()
-        guard tunnelState.isConnected else { return }
-
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let out = try await engine.setMode(
-                mode: newMode,
-                dnsMode: settings.dnsMode,
-                splitDomains: settings.splitDNSDomains,
-                bypassDomains: settings.bypassDNSDomains,
-                tunnelSubnets: settings.tunnelSubnets
-            )
-            log(.tunnel, .info, out.trimmingCharacters(in: .whitespacesAndNewlines))
-            try await applyCurrentPFRules(blocksOnly: false)
-            metrics = try await engine.fetchStatus()
-        } catch {
-            lastErrorMessage = error.localizedDescription
-            log(.tunnel, .error, "Mode switch failed: \(error.localizedDescription)")
-        }
+        persistSettings()
+        await applyLiveRoutingAndDNSConfig(reapplyPF: true)
     }
 
     func setDNSMode(_ newDNSMode: DNSMode) async {
         guard newDNSMode != settings.dnsMode else { return }
         settings.dnsMode = newDNSMode
-        saveSettings()
-        await applyLiveDNSConfig()
+        persistSettings()
+        await applyLiveRoutingAndDNSConfig(reapplyPF: false)
     }
 
-    func applyLiveDNSConfig() async {
-        saveSettings()
+    func applyLiveRoutingAndDNSConfig(reapplyPF: Bool = false) async {
         guard tunnelState.isConnected else { return }
+        isBusy = reapplyPF ? true : isBusy
+        defer { if reapplyPF { isBusy = false } }
         do {
-            let out = try await engine.setMode(
-                mode: settings.routingMode,
-                dnsMode: settings.dnsMode,
-                splitDomains: settings.splitDNSDomains,
-                bypassDomains: settings.bypassDNSDomains,
-                tunnelSubnets: settings.tunnelSubnets
+            metrics = try await lifecycle.applyLiveRoutingAndDNSConfig(
+                settings: settings,
+                enabledRules: enabledAppRules,
+                reapplyPF: reapplyPF,
+                log: log
             )
-            log(.ddns, .info, "DNS settings updated: \(out.trimmingCharacters(in: .whitespacesAndNewlines))")
-            metrics = try await engine.fetchStatus()
         } catch {
             lastErrorMessage = error.localizedDescription
-            log(.ddns, .error, "DNS update failed: \(error.localizedDescription)")
+            log(.ddns, .error, "Routing/DNS update failed: \(error.localizedDescription)")
         }
     }
 
     func setAllowLocalNetwork(_ allow: Bool) async {
         settings.allowLocalNetwork = allow
-        saveSettings()
+        persistSettings()
         guard tunnelState.isConnected && settings.routingMode == .perApp else { return }
-        try? await applyCurrentPFRules(blocksOnly: false)
+        try? await lifecycle.applyPFRules(settings: settings, enabledGroups: enabledAppRules.map(\.groupName), blocksOnly: false, log: log)
     }
 
     func setAllowInboundTunnel(_ allow: Bool) async {
         settings.allowInboundTunnel = allow
-        saveSettings()
+        persistSettings()
         guard tunnelState.isConnected && settings.routingMode == .perApp else { return }
-        try? await applyCurrentPFRules(blocksOnly: false)
+        try? await lifecycle.applyPFRules(settings: settings, enabledGroups: enabledAppRules.map(\.groupName), blocksOnly: false, log: log)
     }
-
-    func applyCurrentPFRules(blocksOnly: Bool) async throws {
-        guard engineInstalled else { return }
-        if settings.routingMode == .global && !blocksOnly {
-            // In Global mode the default route carries all traffic through utunN; clear per-app PF anchor.
-            _ = try await engine.applyRoutes(groups: [], blocksOnly: false, localNetwork: false, tunnelInbound: false)
-            return
-        }
-        let groups = enabledAppRules.map(\.groupName)
-        let out = try await engine.applyRoutes(
-            groups: groups,
-            blocksOnly: blocksOnly,
-            localNetwork: settings.allowLocalNetwork,
-            tunnelInbound: !blocksOnly && settings.allowInboundTunnel
-        )
-        log(.pf, .info, out.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
-    // MARK: - DDNS Endpoint Monitoring
 
     private func startDDNSMonitor() {
-        ddnsMonitor.start(intervalSeconds: settings.ddnsCheckIntervalSeconds) { [weak self] in
+        lifecycle.startDDNSMonitor(intervalSeconds: settings.ddnsCheckIntervalSeconds) { [weak self] in
             await self?.checkDDNSNow(reason: "periodic")
         }
     }
 
     func checkDDNSNow(reason: String = "manual") async {
-        guard engineInstalled, tunnelState.isConnected, !isCheckingDDNS else { return }
-        isCheckingDDNS = true
-        defer { isCheckingDDNS = false }
-
-        do {
-            let res = try await engine.updateEndpoint()
-            metrics.lastDDNSCheck = Date()
-            switch res.kind {
-            case .updated(let oldIP, let newIP):
-                metrics.endpointIP = newIP
-                metrics.lastDDNSMessage = "\(oldIP) → \(newIP)"
-                log(.ddns, .info, "[\(reason)] Endpoint DDNS updated: \(oldIP) -> \(newIP)")
-            case .unchanged(let ip):
-                metrics.lastDDNSMessage = "\(ip) (\(l10n.t("無變更", "unchanged")))"
-                if reason != "periodic" {
-                    log(.ddns, .info, "[\(reason)] Endpoint unchanged: \(ip)")
-                }
-            case .notRunning:
-                metrics.lastDDNSMessage = l10n.t("隧道未執行", "Not running")
+        guard tunnelState.isConnected else { return }
+        if let outcome = await lifecycle.checkDDNS(reason: reason, l10n: l10n, log: log) {
+            metrics.lastDDNSCheck = outcome.checkedAt
+            if let updatedIP = outcome.updatedEndpointIP {
+                metrics.endpointIP = updatedIP
             }
-        } catch {
-            metrics.lastDDNSCheck = Date()
-            metrics.lastDDNSMessage = error.localizedDescription
-            log(.ddns, .warning, "[\(reason)] DDNS check error: \(error.localizedDescription)")
+            metrics.lastDDNSMessage = outcome.message
         }
     }
 
-    // MARK: - Auto-Tunneling (SSID-Based)
+    // MARK: - Auto-Tunneling
 
     private func handleNetworkChange(_ env: NetworkEnvironment) async {
-        let desc: String
-        switch env.kind {
-        case .wifi(let ssid): desc = "Wi-Fi (\(ssid ?? "<redacted>"))"
-        case .ethernet: desc = "Ethernet (\(env.interfaceName ?? ""))"
-        case .other: desc = "Other (\(env.interfaceName ?? ""))"
-        case .offline: desc = "Offline"
-        }
+        let desc = TunnelPresentation.networkSummary(for: env, l10n: L10n(language: .en))
         log(.autoTunnel, .info, "Network changed -> \(desc)")
-
-        // If already connected on an untrusted network, trigger immediate DDNS & physical route check
         if tunnelState.isConnected && env.kind != .offline {
             await checkDDNSNow(reason: "network-change")
         }
@@ -680,18 +621,19 @@ final class TunnelController: ObservableObject {
 
     func evaluateAutoTunnel(for env: NetworkEnvironment) async {
         guard engineInstalled else { return }
-        let decision = autoTunnelSM.evaluate(
+        let decision = autoTunnel.evaluate(
             environment: env,
             config: settings.autoTunnel,
             fallbackProfileId: selectedProfile?.id,
             isCurrentlyConnected: tunnelState.isConnected
         )
+        isManualAutoTunnelOverrideActive = autoTunnel.isManualOverrideActive
 
         switch decision {
         case .connect(let profileId, let reason):
             log(.autoTunnel, .info, "Auto-Tunnel -> CONNECT (\(reason)) using '\(profileId)'")
             settings.selectedProfileId = profileId
-            saveSettings()
+            persistSettings()
             await connectInternal(profileId: profileId, reason: reason)
 
         case .disconnectDirect(let reason, let trustedSSID):
@@ -700,10 +642,9 @@ final class TunnelController: ObservableObject {
 
         case .keepCurrent(let reason):
             if let ssid = env.currentSSID,
-               settings.autoTunnel.enabled,
                !tunnelState.isConnected,
-               !autoTunnelSM.isManualOverrideActive,
-               GlobMatcher.matchesAny(ssid, patterns: settings.autoTunnel.trustedSSIDs, caseInsensitive: settings.autoTunnel.caseInsensitiveMatching) {
+               !autoTunnel.isManualOverrideActive,
+               autoTunnel.isTrustedWiFi(ssid, config: settings.autoTunnel) {
                 tunnelState = .pausedTrustedWiFi(ssid: ssid)
             } else if reason == "auto-tunnel-disabled", case .pausedTrustedWiFi = tunnelState {
                 tunnelState = .disconnected
@@ -712,7 +653,8 @@ final class TunnelController: ObservableObject {
     }
 
     func resumeAutoTunnelOverride() async {
-        autoTunnelSM.clearManualOverride()
+        autoTunnel.clearManualOverride()
+        isManualAutoTunnelOverrideActive = false
         log(.autoTunnel, .info, "Manual override cleared; re-evaluating network")
         await evaluateAutoTunnel(for: networkMonitor.environment)
     }
@@ -722,73 +664,52 @@ final class TunnelController: ObservableObject {
         guard !trimmed.isEmpty else { return }
         if !settings.autoTunnel.trustedSSIDs.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
             settings.autoTunnel.trustedSSIDs.append(trimmed)
-            saveSettings()
+            persistSettings()
             Task { await evaluateAutoTunnel(for: networkMonitor.environment) }
         }
     }
 
     func removeTrustedSSID(_ ssid: String) {
         settings.autoTunnel.trustedSSIDs.removeAll { $0 == ssid }
-        saveSettings()
+        persistSettings()
         Task { await evaluateAutoTunnel(for: networkMonitor.environment) }
     }
 
-    // MARK: - App Split-Tunneling Management
+    // MARK: - Split-Tunneling Apps
 
     func rule(for app: DiscoveredApp) -> AppRule {
-        if let existing = settings.appRules.first(where: { $0.path == app.path }) {
-            return existing
-        }
-        return AppRule(bundleIdentifier: app.bundleIdentifier, name: app.name, path: app.path, isCLI: app.isCLI, enabled: false)
+        splitApps.rule(for: app, in: settings.appRules)
     }
 
     func setAppEnabled(_ app: DiscoveredApp, enabled: Bool) async {
         var r = rule(for: app)
         r.enabled = enabled
-        upsertRule(r)
+        splitApps.upsertRule(r, into: &settings.appRules)
+        persistSettings()
         await applyRuleToggle(r, enabled: enabled)
     }
 
     func toggleRule(_ rule: AppRule, enabled: Bool) async {
         var updated = rule
         updated.enabled = enabled
-        upsertRule(updated)
+        splitApps.upsertRule(updated, into: &settings.appRules)
+        persistSettings()
         await applyRuleToggle(updated, enabled: enabled)
     }
 
     func addCustomTarget(url: URL) async {
-        let path = url.standardizedFileURL.path
-        let isBundle = url.pathExtension.lowercased() == "app"
-        let bundle = isBundle ? Bundle(url: url) : nil
-        let name = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-            ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
-            ?? url.deletingPathExtension().lastPathComponent
-        let rule = AppRule(
-            bundleIdentifier: bundle?.bundleIdentifier,
-            name: name,
-            path: path,
-            isCLI: !isBundle,
-            enabled: true
-        )
-        upsertRule(rule)
+        let rule = splitApps.makeCustomRule(for: url)
+        splitApps.upsertRule(rule, into: &settings.appRules)
+        persistSettings()
         await applyRuleToggle(rule, enabled: true)
     }
 
     func removeCustomRule(_ rule: AppRule) async {
         settings.appRules.removeAll { $0.path == rule.path }
-        saveSettings()
+        persistSettings()
         if tunnelState.isConnected && settings.routingMode == .perApp {
-            try? await applyCurrentPFRules(blocksOnly: false)
+            try? await lifecycle.applyPFRules(settings: settings, enabledGroups: enabledAppRules.map(\.groupName), blocksOnly: false, log: log)
         }
-    }
-
-    private func upsertRule(_ rule: AppRule) {
-        if let idx = settings.appRules.firstIndex(where: { $0.path == rule.path }) {
-            settings.appRules[idx] = rule
-        } else {
-            settings.appRules.append(rule)
-        }
-        saveSettings()
     }
 
     private func applyRuleToggle(_ rule: AppRule, enabled: Bool) async {
@@ -798,18 +719,15 @@ final class TunnelController: ObservableObject {
                 _ = try await engine.ensureGroup(rule.groupName)
             }
             if tunnelState.isConnected && settings.routingMode == .perApp {
-                try await applyCurrentPFRules(blocksOnly: false)
+                try await lifecycle.applyPFRules(settings: settings, enabledGroups: enabledAppRules.map(\.groupName), blocksOnly: false, log: log)
             }
             refreshRunningAppStatuses()
 
-            if enabled && !rule.isCLI {
-                let status = appDiscovery.runningStatus(for: rule)
-                if status.isRunning && !status.isInVPNGroup {
-                    if settings.autoRelaunchRunningApps {
-                        await relaunchAppInTunnel(rule)
-                    } else {
-                        pendingRelaunch = PendingRelaunchPrompt(rule: rule)
-                    }
+            if enabled && splitApps.needsRelaunchPrompt(for: rule) {
+                if settings.autoRelaunchRunningApps {
+                    await relaunchAppInTunnel(rule)
+                } else {
+                    pendingRelaunch = PendingRelaunchPrompt(rule: rule)
                 }
             }
         } catch {
@@ -822,11 +740,8 @@ final class TunnelController: ObservableObject {
         pendingRelaunch = nil
         guard engineInstalled else { return }
         do {
-            _ = try await engine.ensureGroup(rule.groupName)
-            await appDiscovery.terminateAppAndWait(for: rule)
-            let out = try await engine.launchApp(groupName: rule.groupName, appPath: rule.path)
+            let out = try await splitApps.relaunchInTunnel(rule)
             log(.app, .info, "Relaunched '\(rule.name)' inside group \(rule.groupName): \(out.trimmingCharacters(in: .whitespacesAndNewlines))")
-            try? await Task.sleep(nanoseconds: 500_000_000)
             refreshRunningAppStatuses()
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -837,10 +752,8 @@ final class TunnelController: ObservableObject {
     func launchAppInTunnel(_ rule: AppRule) async {
         guard engineInstalled else { return }
         do {
-            _ = try await engine.ensureGroup(rule.groupName)
-            let out = try await engine.launchApp(groupName: rule.groupName, appPath: rule.path)
+            let out = try await splitApps.launchInTunnel(rule)
             log(.app, .info, "Launched '\(rule.name)' inside group \(rule.groupName): \(out.trimmingCharacters(in: .whitespacesAndNewlines))")
-            try? await Task.sleep(nanoseconds: 500_000_000)
             refreshRunningAppStatuses()
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -858,7 +771,7 @@ final class TunnelController: ObservableObject {
             if settings.autoTunnel.defaultProfileId == nil {
                 settings.autoTunnel.defaultProfileId = created.id
             }
-            saveSettings()
+            persistSettings()
             log(.app, .info, "Imported profile '\(created.name)' (\(created.parsed.endpointDisplay))")
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -873,7 +786,7 @@ final class TunnelController: ObservableObject {
         if settings.autoTunnel.defaultProfileId == nil {
             settings.autoTunnel.defaultProfileId = saved.id
         }
-        saveSettings()
+        persistSettings()
         log(.app, .info, "Saved profile '\(saved.name)' (\(saved.parsed.endpointDisplay))")
     }
 
@@ -889,22 +802,5 @@ final class TunnelController: ObservableObject {
             lastErrorMessage = error.localizedDescription
             log(.app, .error, "Delete profile failed: \(error.localizedDescription)")
         }
-    }
-
-    func setLaunchAtLogin(_ enabled: Bool) {
-        do {
-            try LaunchAtLoginService.setEnabled(enabled)
-            settings.launchAtLogin = enabled
-            saveSettings()
-        } catch {
-            lastErrorMessage = error.localizedDescription
-            log(.app, .warning, "Launch at login update failed: \(error.localizedDescription)")
-        }
-    }
-
-    func exportLogsText() -> String {
-        let fmt = ISO8601DateFormatter()
-        return logs.map { "[\(fmt.string(from: $0.timestamp))] [\($0.category.rawValue)] [\($0.level.rawValue)] \($0.message)" }
-            .joined(separator: "\n")
     }
 }

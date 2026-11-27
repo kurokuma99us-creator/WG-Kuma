@@ -65,7 +65,7 @@ struct MainWindowView: View {
                             .lineLimit(2)
                         Spacer()
                         Button {
-                            controller.lastErrorMessage = nil
+                            controller.dismissError()
                         } label: {
                             Image(systemName: "xmark")
                         }

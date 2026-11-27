@@ -31,6 +31,8 @@ type DNSProxy struct {
 	configPath  string
 	udpConn     net.PacketConn
 	tcpListener net.Listener
+	readyOnce   sync.Once
+	readyCh     chan struct{}
 }
 
 func NewDNSProxy(cfg ProxyConfig, configPath string) *DNSProxy {
@@ -40,7 +42,13 @@ func NewDNSProxy(cfg ProxyConfig, configPath string) *DNSProxy {
 	return &DNSProxy{
 		cfg:        cfg,
 		configPath: configPath,
+		readyCh:    make(chan struct{}),
 	}
+}
+
+// Ready is closed once both UDP and TCP sockets are bound and accepting traffic.
+func (p *DNSProxy) Ready() <-chan struct{} {
+	return p.readyCh
 }
 
 func LoadProxyConfig(path string) (ProxyConfig, error) {
@@ -102,21 +110,25 @@ func (p *DNSProxy) Start(ctx context.Context) error {
 	}
 	tcpListener, err := net.Listen("tcp4", cfg.ListenAddr)
 	if err != nil {
-		udpConn.Close()
+		_ = udpConn.Close()
 		return fmt.Errorf("listen tcp %s: %w", cfg.ListenAddr, err)
 	}
+	p.mu.Lock()
 	p.udpConn = udpConn
 	p.tcpListener = tcpListener
+	p.mu.Unlock()
+
+	p.readyOnce.Do(func() { close(p.readyCh) })
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		p.serveUDP()
+		p.serveUDP(udpConn)
 	}()
 	go func() {
 		defer wg.Done()
-		p.serveTCP()
+		p.serveTCP(tcpListener)
 	}()
 
 	<-ctx.Done()
@@ -127,6 +139,8 @@ func (p *DNSProxy) Start(ctx context.Context) error {
 }
 
 func (p *DNSProxy) UDPAddr() net.Addr {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	if p.udpConn == nil {
 		return nil
 	}
@@ -134,16 +148,18 @@ func (p *DNSProxy) UDPAddr() net.Addr {
 }
 
 func (p *DNSProxy) TCPAddr() net.Addr {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	if p.tcpListener == nil {
 		return nil
 	}
 	return p.tcpListener.Addr()
 }
 
-func (p *DNSProxy) serveUDP() {
+func (p *DNSProxy) serveUDP(udpConn net.PacketConn) {
 	buf := make([]byte, 4096)
 	for {
-		n, addr, err := p.udpConn.ReadFrom(buf)
+		n, addr, err := udpConn.ReadFrom(buf)
 		if err != nil {
 			return
 		}
@@ -155,15 +171,15 @@ func (p *DNSProxy) serveUDP() {
 				resp = buildServFail(query)
 			}
 			if len(resp) > 0 {
-				_, _ = p.udpConn.WriteTo(resp, clientAddr)
+				_, _ = udpConn.WriteTo(resp, clientAddr)
 			}
 		}(pkt, addr)
 	}
 }
 
-func (p *DNSProxy) serveTCP() {
+func (p *DNSProxy) serveTCP(tcpListener net.Listener) {
 	for {
-		conn, err := p.tcpListener.Accept()
+		conn, err := tcpListener.Accept()
 		if err != nil {
 			return
 		}

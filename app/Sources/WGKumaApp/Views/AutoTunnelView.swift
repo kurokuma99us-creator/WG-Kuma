@@ -10,18 +10,14 @@ struct AutoTunnelView: View {
     @StateObject private var ui = AutoTunnelUIState()
 
     var body: some View {
-        let t = controller.l10n.t
+        let l10n = controller.l10n
+        let t = l10n.t
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                // Master Switch Card
                 VStack(alignment: .leading, spacing: 10) {
                     Toggle(isOn: Binding(
                         get: { controller.settings.autoTunnel.enabled },
-                        set: { on in
-                            controller.settings.autoTunnel.enabled = on
-                            controller.saveSettings()
-                            Task { await controller.evaluateAutoTunnel(for: controller.networkMonitor.environment) }
-                        }
+                        set: { on in controller.setAutoTunnelEnabled(on) }
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(t("啟用特定 Wi-Fi 自動開關隧道（Auto-Tunnel）", "Enable Auto-Tunnel by Wi-Fi SSID"))
@@ -36,7 +32,7 @@ struct AutoTunnelView: View {
                     }
                     .toggleStyle(.switch)
 
-                    if controller.autoTunnelSM.isManualOverrideActive {
+                    if controller.isManualAutoTunnelOverrideActive {
                         HStack {
                             Image(systemName: "hand.raised.fill")
                                 .foregroundStyle(.orange)
@@ -55,14 +51,13 @@ struct AutoTunnelView: View {
                 .padding(16)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
 
-                // Location Services & Current Wi-Fi Diagnostics
                 VStack(alignment: .leading, spacing: 10) {
                     Label(t("目前 Wi-Fi 與 macOS 定位權限狀態", "Current Wi-Fi & Location Permission"), systemImage: "location.circle")
                         .font(.headline)
 
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(t("目前偵測網路：", "Detected Network:") + " " + detectedNetworkDisplay)
+                            Text(t("目前偵測網路：", "Detected Network:") + " " + TunnelPresentation.networkSummary(for: controller.networkMonitor.environment, l10n: l10n))
                                 .font(.callout.weight(.medium))
                             Text(locationHintText)
                                 .font(.caption)
@@ -101,7 +96,6 @@ struct AutoTunnelView: View {
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
 
-                // Trusted Wi-Fi SSID List
                 VStack(alignment: .leading, spacing: 10) {
                     Label(t("信任 Wi-Fi 清單（連上時自動關閉隧道）", "Trusted Wi-Fi SSIDs (Auto-Disconnect)"), systemImage: "wifi.exclamationmark")
                         .font(.headline)
@@ -161,7 +155,6 @@ struct AutoTunnelView: View {
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
 
-                // Additional Auto-Tunnel Options
                 VStack(alignment: .leading, spacing: 12) {
                     Label(t("進階觸發條件", "Additional Triggers"), systemImage: "slider.horizontal.3")
                         .font(.headline)
@@ -172,10 +165,7 @@ struct AutoTunnelView: View {
                             Spacer()
                             Picker("", selection: Binding(
                                 get: { controller.settings.autoTunnel.defaultProfileId ?? controller.profiles.first?.id ?? "" },
-                                set: { id in
-                                    controller.settings.autoTunnel.defaultProfileId = id
-                                    controller.saveSettings()
-                                }
+                                set: { id in controller.setAutoTunnelDefaultProfile(id) }
                             )) {
                                 ForEach(controller.profiles) { p in
                                     Text(p.name).tag(p.id)
@@ -188,39 +178,18 @@ struct AutoTunnelView: View {
 
                     Toggle(t("使用有線網路（Ethernet）時自動開啟隧道", "Auto-connect on Wired Ethernet"), isOn: Binding(
                         get: { controller.settings.autoTunnel.connectOnEthernet },
-                        set: { val in
-                            controller.settings.autoTunnel.connectOnEthernet = val
-                            controller.saveSettings()
-                            Task { await controller.evaluateAutoTunnel(for: controller.networkMonitor.environment) }
-                        }
+                        set: { val in controller.setAutoTunnelConnectOnEthernet(val) }
                     ))
 
                     Toggle(t("比對 Wi-Fi 名稱時忽略大小寫", "Case-insensitive SSID matching"), isOn: Binding(
                         get: { controller.settings.autoTunnel.caseInsensitiveMatching },
-                        set: { val in
-                            controller.settings.autoTunnel.caseInsensitiveMatching = val
-                            controller.saveSettings()
-                        }
+                        set: { val in controller.setAutoTunnelCaseInsensitive(val) }
                     ))
                 }
                 .padding(16)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
             }
             .padding(20)
-        }
-    }
-
-    private var detectedNetworkDisplay: String {
-        let t = controller.l10n.t
-        switch controller.networkMonitor.environment.kind {
-        case .wifi(let ssid):
-            return ssid.map { "Wi-Fi: \($0)" } ?? t("Wi-Fi（名稱被系統遮罩）", "Wi-Fi (<redacted>)")
-        case .ethernet:
-            return t("有線網路 (Ethernet)", "Wired Ethernet")
-        case .other:
-            return t("其他網路 / 熱點", "Other / Hotspot")
-        case .offline:
-            return t("離線", "Offline")
         }
     }
 

@@ -63,10 +63,7 @@ struct AppsSplitView: View {
 
                     Toggle(t("勾選執行中 App 時自動重啟進入群組（免詢問）", "Auto-restart running apps to join group"), isOn: Binding(
                         get: { controller.settings.autoRelaunchRunningApps },
-                        set: { val in
-                            controller.settings.autoRelaunchRunningApps = val
-                            controller.saveSettings()
-                        }
+                        set: { val in controller.setAutoRelaunchRunningApps(val) }
                     ))
                     .font(.caption)
                     Spacer()

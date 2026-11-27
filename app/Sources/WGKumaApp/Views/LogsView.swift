@@ -11,6 +11,12 @@ struct LogsView: View {
     @EnvironmentObject private var controller: TunnelController
     @StateObject private var ui = LogsUIState()
 
+    private static let timeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+        return df
+    }()
+
     private var filteredLogs: [LogEntry] {
         let q = ui.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return controller.logs.reversed().filter { entry in
@@ -46,7 +52,7 @@ struct LogsView: View {
                 }
 
                 Button(t("清空", "Clear")) {
-                    controller.logs.removeAll()
+                    controller.clearLogs()
                 }
             }
             .padding(12)
@@ -56,7 +62,7 @@ struct LogsView: View {
 
             List(filteredLogs) { entry in
                 HStack(alignment: .top, spacing: 8) {
-                    Text(timeString(entry.timestamp))
+                    Text(Self.timeFormatter.string(from: entry.timestamp))
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                         .frame(width: 68, alignment: .leading)
@@ -77,12 +83,6 @@ struct LogsView: View {
                 .padding(.vertical, 1)
             }
         }
-    }
-
-    private func timeString(_ date: Date) -> String {
-        let df = DateFormatter()
-        df.dateFormat = "HH:mm:ss"
-        return df.string(from: date)
     }
 
     private func levelColor(_ level: LogLevel) -> Color {

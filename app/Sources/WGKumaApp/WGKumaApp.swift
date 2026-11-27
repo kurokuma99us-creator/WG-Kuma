@@ -41,19 +41,6 @@ struct WGKumaApp: App {
     }
 
     private var menuBarSymbolName: String {
-        switch controller.tunnelState {
-        case .connected:
-            return "shield.checkered"
-        case .connecting, .disconnecting:
-            return "arrow.triangle.2.circlepath.circle"
-        case .pausedTrustedWiFi:
-            return "wifi.circle"
-        case .killSwitchActive:
-            return "exclamationmark.shield.fill"
-        case .error:
-            return "xmark.shield"
-        case .disconnected:
-            return "shield.slash"
-        }
+        TunnelPresentation.menuBarSymbol(for: controller.tunnelState)
     }
 }

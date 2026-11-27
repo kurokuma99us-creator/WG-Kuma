@@ -151,33 +151,23 @@ remote_ps1 = (ROOT / "scripts" / "remote-build-mac.ps1").read_text(encoding="utf
 check("10.6.0.2" not in remote_ps1 and "yangjianxiong" not in remote_ps1,
       "scripts/remote-build-mac.ps1 contains no hardcoded personal SSH target")
 
-# 7. Verify isolated namespace & regression invariants (supports both legacy Bash M1 and Swift Engine M2+)
+# 7. Verify v6 Swift engine architecture & security invariants (no legacy Bash engine scripts)
 engine_sh = list((ROOT / "engine").glob("*.sh"))
-if engine_sh:
-    install_text = (ROOT / "engine" / "install.sh").read_text(encoding="utf-8")
-    route_text = (ROOT / "engine" / "route.sh").read_text(encoding="utf-8")
-    common_text = (ROOT / "engine" / "lib-common.sh").read_text(encoding="utf-8")
-    up_text = (ROOT / "engine" / "up.sh").read_text(encoding="utf-8")
-    check("com.apple/wg-kuma" in common_text, "Dedicated PF anchor com.apple/wg-kuma configured")
-    check("/etc/sudoers.d/wg-kuma" in install_text, "Dedicated sudoers /etc/sudoers.d/wg-kuma configured")
-    check("7900" in route_text and "8700" in route_text, "Dedicated GID range 7900-8699 enforced")
-    check("IFS='=' read" not in up_text and 'IFS="=" read' not in up_text,
-          "up.sh preserves trailing '=' padding in Base64 WireGuard keys")
-    check("inet from %s to any no state" in route_text,
-          "route.sh inbound tunnel return rule uses 'no state' so TCP SYN-ACK replies match")
-else:
-    constants_file = ROOT / "app" / "Sources" / "WGKumaCore" / "Protocol" / "EngineConstants.swift"
-    pf_file = ROOT / "app" / "Sources" / "WGKumaEngineCore" / "Commands" / "RoutePFCommand.swift"
-    check(constants_file.is_file(), "Swift EngineConstants.swift exists")
-    check(pf_file.is_file(), "Swift RoutePFCommand.swift exists")
-    if constants_file.is_file():
-        ct = constants_file.read_text(encoding="utf-8")
-        check("com.apple/wg-kuma" in ct, "Dedicated PF anchor com.apple/wg-kuma configured in EngineConstants")
-        check("/etc/sudoers.d/wg-kuma" in ct, "Dedicated sudoers /etc/sudoers.d/wg-kuma configured in EngineConstants")
-        check("7900" in ct and "8700" in ct, "Dedicated GID range 7900..<8700 enforced in EngineConstants")
-    if pf_file.is_file():
-        pt = pf_file.read_text(encoding="utf-8")
-        check("no state" in pt, "RoutePFCommand inbound tunnel return rule uses 'no state'")
+check(not engine_sh, f"Legacy engine/*.sh scripts removed ({[p.name for p in engine_sh]})")
+check(not (ROOT / "engine" / "wgkparse.swift").exists(), "Legacy duplicated engine/wgkparse.swift removed")
+
+constants_file = ROOT / "app" / "Sources" / "WGKumaCore" / "Protocol" / "EngineConstants.swift"
+pf_file = ROOT / "app" / "Sources" / "WGKumaEngineCore" / "Commands" / "RoutePFCommand.swift"
+check(constants_file.is_file(), "Swift EngineConstants.swift exists")
+check(pf_file.is_file(), "Swift RoutePFCommand.swift exists")
+if constants_file.is_file():
+    ct = constants_file.read_text(encoding="utf-8")
+    check("com.apple/wg-kuma" in ct, "Dedicated PF anchor com.apple/wg-kuma configured in EngineConstants")
+    check("/etc/sudoers.d/wg-kuma" in ct, "Dedicated sudoers /etc/sudoers.d/wg-kuma configured in EngineConstants")
+    check("7900" in ct and "8700" in ct, "Dedicated GID range 7900..<8700 enforced in EngineConstants")
+if pf_file.is_file():
+    pt = pf_file.read_text(encoding="utf-8")
+    check("no state" in pt, "RoutePFCommand inbound tunnel return rule uses 'no state'")
 
 if errors:
     print(f"\nVerification FAILED with {len(errors)} error(s).")
