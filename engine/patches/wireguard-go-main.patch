@@ -1,0 +1,11 @@
+--- a/main.go	2026-09-01 00:02:09
++++ b/main.go	2026-09-01 00:02:09
+@@ -222,7 +222,7 @@
+ 		return
+ 	}
+ 
+-	device := device.NewDevice(tdev, conn.NewDefaultBind(), logger)
++	device := device.NewDevice(maybeNAT(tdev, logger), conn.NewDefaultBind(), logger)
+ 
+ 	logger.Verbosef("Device started")
+ 

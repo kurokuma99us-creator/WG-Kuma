@@ -8,7 +8,8 @@ export PATH
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENGINE_DIR="$REPO_ROOT/engine"
-PATCH_FILE="$ENGINE_DIR/patches/wireguard-go-wgkuma.patch"
+PATCH_FILE="$ENGINE_DIR/patches/wireguard-go-main.patch"
+OVERLAY_DIR="$ENGINE_DIR/wireguard-overlay"
 
 VERSION=0.0.20250522
 SHA256=c7eeffb13e5eb43b93e54a21d78dd71414771af9e07112da5275690493695c9c
@@ -29,6 +30,7 @@ trap cleanup EXIT
 GO_BIN=$(command -v go 2>/dev/null || true)
 [ -x "$GO_BIN" ] || { echo "Go is required to build wireguard-go (brew install go)" >&2; exit 1; }
 [ -f "$PATCH_FILE" ] || { echo "missing patch file: $PATCH_FILE" >&2; exit 1; }
+[ -d "$OVERLAY_DIR" ] || { echo "missing overlay directory: $OVERLAY_DIR" >&2; exit 1; }
 
 treehash() {
     (cd "$1" && /usr/bin/find . -type f -print0 | LC_ALL=C /usr/bin/sort -z |
@@ -51,8 +53,13 @@ fi
 got=$(treehash "$SOURCE")
 [ "$got" = "$TREE_SHA256" ] || { echo "wireguard-go source content hash mismatch: $got" >&2; exit 1; }
 
-echo "Applying wireguard-go-wgkuma.patch..."
+echo "Applying wireguard-go-main.patch and copying wireguard-overlay Go files..."
 /usr/bin/patch -d "$SOURCE" -p1 --forward -s < "$PATCH_FILE"
+(cd "$OVERLAY_DIR" && /usr/bin/find . -type f -name '*.go' -print0 | while IFS= read -r -d '' rel; do
+    rel="${rel#./}"
+    /bin/mkdir -p "$SOURCE/$(dirname "$rel")"
+    /bin/cp "$OVERLAY_DIR/$rel" "$SOURCE/$rel"
+done)
 
 /bin/mkdir -p "$BUILD_DIR/gocache" "$BUILD_DIR/gomodcache" "$ENGINE_DIR/bin"
 HOST_ARCH=$(/usr/bin/uname -m)
