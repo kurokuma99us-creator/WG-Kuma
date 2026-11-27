@@ -5,20 +5,16 @@ import CoreLocation
 import Network
 import WGKumaCore
 
-enum LocationAuthState: Equatable {
-    case authorized
-    case notDetermined
-    case denied
-}
-
 @MainActor
-final class NetworkMonitor: NSObject, ObservableObject {
-    @Published private(set) var environment: NetworkEnvironment = NetworkEnvironment(kind: .offline)
-    @Published private(set) var locationAuthState: LocationAuthState = .notDetermined
-    @Published private(set) var isSSIDRedacted: Bool = false
+public final class NetworkMonitor: NSObject, NetworkMonitoring {
+    public private(set) var environment: NetworkEnvironment = NetworkEnvironment(kind: .offline)
+    public private(set) var locationAuthState: LocationAuthState = .notDetermined
+    public private(set) var isSSIDRedacted: Bool = false
+    public var debounceSeconds: Double = 2.5
 
-    var onEnvironmentDebounced: ((NetworkEnvironment) -> Void)?
-    var onSystemWake: (() -> Void)?
+    public var onStateChanged: (() -> Void)?
+    public var onEnvironmentDebounced: ((NetworkEnvironment) -> Void)?
+    public var onSystemWake: (() -> Void)?
 
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "wg-kuma.network-monitor")
@@ -27,16 +23,15 @@ final class NetworkMonitor: NSObject, ObservableObject {
     private var debounceTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
     private var lastPath: NWPath?
-    var debounceSeconds: Double = 2.5
 
-    override init() {
+    public override init() {
         super.init()
         locationManager.delegate = self
         wifiClient.delegate = self
         updateLocationAuthState()
     }
 
-    func start() {
+    public func start() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor [weak self] in
                 self?.lastPath = path
@@ -64,7 +59,7 @@ final class NetworkMonitor: NSObject, ObservableObject {
         refreshEnvironment(debounce: false)
     }
 
-    func stop() {
+    public func stop() {
         debounceTask?.cancel()
         pathMonitor.cancel()
         try? wifiClient.stopMonitoringAllEvents()
@@ -73,7 +68,7 @@ final class NetworkMonitor: NSObject, ObservableObject {
         }
     }
 
-    func requestLocationPermission() {
+    public func requestLocationPermission() {
         locationManager.requestWhenInUseAuthorization()
         locationManager.startUpdatingLocation()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
@@ -83,34 +78,43 @@ final class NetworkMonitor: NSObject, ObservableObject {
         }
     }
 
-    func openLocationSettings() {
+    public func openLocationSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
             NSWorkspace.shared.open(url)
         }
     }
 
-    func refreshNow() {
+    public func refreshNow() {
         updateLocationAuthState()
         refreshEnvironment(debounce: false)
     }
 
     private func updateLocationAuthState() {
+        let next: LocationAuthState
         switch locationManager.authorizationStatus {
         case .authorizedAlways, .authorized:
-            locationAuthState = .authorized
+            next = .authorized
         case .notDetermined:
-            locationAuthState = .notDetermined
+            next = .notDetermined
         case .denied, .restricted:
-            locationAuthState = .denied
+            next = .denied
         @unknown default:
-            locationAuthState = .denied
+            next = .denied
+        }
+        if next != locationAuthState {
+            locationAuthState = next
+            onStateChanged?()
         }
     }
 
     private func refreshEnvironment(debounce: Bool) {
+        let prevRedacted = isSSIDRedacted
         let newEnv = detectCurrentEnvironment()
         let changed = newEnv != environment
         environment = newEnv
+        if changed || prevRedacted != isSSIDRedacted {
+            onStateChanged?()
+        }
 
         guard changed || !debounce else { return }
         debounceTask?.cancel()
@@ -133,7 +137,6 @@ final class NetworkMonitor: NSObject, ObservableObject {
             return NetworkEnvironment(kind: .offline, interfaceName: nil)
         }
 
-        // Ignore our own utun interface when inspecting physical transport.
         let physicalIfaces = path.availableInterfaces.filter { !$0.name.hasPrefix("utun") }
         let primaryEth = physicalIfaces.first(where: { $0.type == .wiredEthernet })
         let primaryWiFi = physicalIfaces.first(where: { $0.type == .wifi })
@@ -176,7 +179,7 @@ final class NetworkMonitor: NSObject, ObservableObject {
 }
 
 extension NetworkMonitor: CLLocationManagerDelegate {
-    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+    public nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Task { @MainActor [weak self] in
             self?.updateLocationAuthState()
             self?.refreshEnvironment(debounce: false)
@@ -185,19 +188,19 @@ extension NetworkMonitor: CLLocationManagerDelegate {
 }
 
 extension NetworkMonitor: CWEventDelegate {
-    nonisolated func ssidDidChangeForWiFiInterface(withName interfaceName: String) {
+    public nonisolated func ssidDidChangeForWiFiInterface(withName interfaceName: String) {
         Task { @MainActor [weak self] in
             self?.refreshEnvironment(debounce: true)
         }
     }
 
-    nonisolated func linkDidChangeForWiFiInterface(withName interfaceName: String) {
+    public nonisolated func linkDidChangeForWiFiInterface(withName interfaceName: String) {
         Task { @MainActor [weak self] in
             self?.refreshEnvironment(debounce: true)
         }
     }
 
-    nonisolated func powerStateDidChangeForWiFiInterface(withName interfaceName: String) {
+    public nonisolated func powerStateDidChangeForWiFiInterface(withName interfaceName: String) {
         Task { @MainActor [weak self] in
             self?.refreshEnvironment(debounce: true)
         }

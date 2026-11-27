@@ -1,9 +1,9 @@
 import Foundation
 
 /// Single source of truth for WG-Kuma privileged engine paths, namespace isolation,
-/// GID range, and least-privilege sudoers subcommand allowlist.
+/// GID range, group naming rules, and least-privilege sudoers subcommand allowlist.
 public enum EngineConstants {
-    public static let engineVersion = 6
+    public static let engineVersion = 7
     public static let installRoot = "/Library/Application Support/WG-Kuma"
     public static let installedEngineDir = "/Library/Application Support/WG-Kuma/engine"
     public static let persistStateDir = "/Library/Application Support/WG-Kuma/state"
@@ -11,6 +11,8 @@ public enum EngineConstants {
     public static let sudoersPath = "/etc/sudoers.d/wg-kuma"
     public static let pfAnchor = "com.apple/wg-kuma"
     public static let dnsAlias = "127.0.0.53"
+    public static let groupPrefix = "wgk_"
+    public static let groupNameLength = 16
     public static let gidRange: Range<Int> = 7900..<8700
     public static let engineBinaryName = "wgkuma-engine"
 

@@ -148,7 +148,7 @@ public enum TunnelPresentation {
 
     public static func lidSleepBadge(
         engineInstalled: Bool,
-        sleepPolicySupported: Bool,
+        engineNeedsUpgrade: Bool = false,
         featureEnabled: Bool,
         active: Bool,
         powerSource: PowerSource,
@@ -157,7 +157,7 @@ public enum TunnelPresentation {
         if !engineInstalled {
             return BadgePresentation(text: l10n.t("需安裝引擎", "Engine Required"), tone: .orange)
         }
-        if !sleepPolicySupported {
+        if engineNeedsUpgrade {
             return BadgePresentation(text: l10n.t("需更新引擎", "Upgrade Engine"), tone: .orange)
         }
         guard featureEnabled else {
@@ -174,13 +174,13 @@ public enum TunnelPresentation {
 
     public static func lidSleepMenuBarNote(
         engineInstalled: Bool,
-        sleepPolicySupported: Bool,
+        engineNeedsUpgrade: Bool = false,
         featureEnabled: Bool,
         active: Bool,
         powerSource: PowerSource,
         l10n: L10n
     ) -> BadgePresentation? {
-        if engineInstalled && !sleepPolicySupported {
+        if engineInstalled && engineNeedsUpgrade {
             return BadgePresentation(text: l10n.t("需更新特權引擎", "Engine update required"), tone: .orange)
         }
         guard featureEnabled else { return nil }

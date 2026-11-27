@@ -20,19 +20,19 @@ public enum InstallCommands {
         ctx: EngineContext
     ) throws -> EngineInstallResponse {
         guard ctx.effectiveUID == 0 else {
-            throw EngineCommandError(code: 1, tag: "EPERM", message: "install must run as root")
+            throw EngineCommandError(code: 1, tag: .permissionDenied, message: "install must run as root")
         }
         guard EngineValidators.isValidUsername(targetUser) else {
-            throw EngineCommandError(code: 1, tag: "BADUSER", message: "invalid install user: \(targetUser)")
+            throw EngineCommandError(code: 1, tag: .badUser, message: "invalid install user: \(targetUser)")
         }
         guard ctx.runner.run("/usr/bin/id", arguments: [targetUser]).exitCode == 0 else {
-            throw EngineCommandError(code: 1, tag: "BADUSER", message: "no such user: \(targetUser)")
+            throw EngineCommandError(code: 1, tag: .badUser, message: "no such user: \(targetUser)")
         }
 
         let versionPath = "\(sourceEngineDir)/VERSION"
         guard let versionRaw = try? String(contentsOfFile: versionPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
               let version = Int(versionRaw), version > 0 else {
-            throw EngineCommandError(code: 1, tag: "BADVERSION", message: "missing or invalid engine VERSION")
+            throw EngineCommandError(code: 1, tag: .badVersion, message: "missing or invalid engine VERSION")
         }
 
         let requiredRelative = [
@@ -43,32 +43,14 @@ public enum InstallCommands {
             "bin/\(EngineConstants.engineBinaryName)"
         ]
         for rel in requiredRelative {
-            guard FileManager.default.isExecutableFile(atPath: "\(sourceEngineDir)/\(rel)") else {
-                throw EngineCommandError(code: 1, tag: "MISSING_COMPONENT", message: "missing bundled engine component: \(rel)")
+            guard ctx.fs.isExecutable("\(sourceEngineDir)/\(rel)") else {
+                throw EngineCommandError(code: 1, tag: .missingBinary, message: "missing bundled engine component: \(rel)")
             }
-        }
-
-        // Cleanly stop any legacy v5 Bash engine sleep watchdog or tunnel before upgrading to v6.
-        let legacySleepScript = "\(ctx.paths.engineDir)/sleep-policy.sh"
-        if FileManager.default.isExecutableFile(atPath: legacySleepScript) {
-            _ = ctx.runner.run(legacySleepScript, arguments: [targetUser, "disable"])
-        }
-        let legacyDownScript = "\(ctx.paths.engineDir)/down.sh"
-        if FileManager.default.isExecutableFile(atPath: legacyDownScript) {
-            _ = ctx.runner.run(legacyDownScript, arguments: [targetUser])
         }
 
         let fm = FileManager.default
         try fm.createDirectory(atPath: ctx.paths.binDir, withIntermediateDirectories: true)
         try fm.createDirectory(atPath: ctx.paths.persistStateDir, withIntermediateDirectories: true)
-
-        // Remove legacy v5 shell scripts and standalone wgkparse if upgrading from v5.
-        if let existing = try? fm.contentsOfDirectory(atPath: ctx.paths.engineDir) {
-            for item in existing where item.hasSuffix(".sh") {
-                try? fm.removeItem(atPath: "\(ctx.paths.engineDir)/\(item)")
-            }
-        }
-        try? fm.removeItem(atPath: "\(ctx.paths.binDir)/wgkparse")
 
         func copyBinary(_ src: String, to dst: String) throws {
             let tmp = "\(dst).new.\(getpid())"
@@ -78,7 +60,7 @@ public enum InstallCommands {
             _ = chmod(tmp, 0o755)
             guard rename(tmp, dst) == 0 else {
                 try? fm.removeItem(atPath: tmp)
-                throw EngineCommandError(code: 1, tag: "INSTALL_COPY", message: "failed replacing \(dst)")
+                throw EngineCommandError(code: 1, tag: .installFailed, message: "failed replacing \(dst)")
             }
         }
 
@@ -112,7 +94,7 @@ public enum InstallCommands {
 
         let visudoRes = ctx.runner.run("/usr/sbin/visudo", arguments: ["-cf", sudoTmp])
         guard visudoRes.exitCode == 0 else {
-            throw EngineCommandError(code: 1, tag: "VISUDO_FAIL", message: visudoRes.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+            throw EngineCommandError(code: 1, tag: .visudoFailed, message: visudoRes.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         try ctx.fs.atomicWrite(Data(sudoersContent.utf8), to: ctx.paths.sudoersPath, mode: 0o440, verifyParentSafeDir: false)
         try ctx.fs.atomicWrite(Data("\(version)\n".utf8), to: "\(ctx.paths.engineDir)/VERSION", mode: 0o644, verifyParentSafeDir: false)
@@ -123,14 +105,9 @@ public enum InstallCommands {
     public static func uninstall(targetUser: String, ctx: EngineContext) throws -> EngineUninstallResponse {
         try EngineValidators.validateInvokingUser(targetUser, effectiveUID: ctx.effectiveUID, sudoUser: ctx.sudoUser, runner: ctx.runner)
 
-        // 1. Restore sleep policy if managed by WG-Kuma
         _ = try? SleepPolicyCommand.disable(user: targetUser, sleepIfClosed: false, force: false, ctx: ctx)
-
-        // 2. Stop active tunnel & restore DNS / routes
-        _ = try? TunnelCommands.down(user: targetUser, ctx: ctx)
-
-        // 3. Clear PF anchor & release PF enable reference token
-        _ = try? RoutePFCommand.execute(RoutePFCommand.Options(user: targetUser), ctx: ctx)
+        _ = try? TunnelUpDownCommand.down(user: targetUser, ctx: ctx)
+        _ = try? RoutePFCommand.execute(user: targetUser, request: EngineRouteRequest(), ctx: ctx)
         _ = ctx.runner.run("/sbin/pfctl", arguments: ["-o", "none", "-q", "-a", EngineConstants.pfAnchor, "-F", "all"])
 
         let pfState = ctx.store.loadPFState(for: targetUser)
@@ -138,7 +115,6 @@ public enum InstallCommands {
             _ = ctx.runner.run("/sbin/pfctl", arguments: ["-X", tok])
         }
 
-        // 4. Remove runtime state directories
         let fm = FileManager.default
         for p in [
             ctx.paths.pfStateDir(targetUser),
@@ -152,7 +128,6 @@ public enum InstallCommands {
         }
         _ = rmdir(ctx.paths.stateRoot)
 
-        // 5. Remove WG-Kuma private Unix groups (wgk_<12hex> in GID 7900..<8700)
         var removedGroups: [String] = []
         let groupsOut = ctx.runner.run("/usr/bin/dscl", arguments: [".", "-list", "/Groups", "PrimaryGroupID"])
         if groupsOut.exitCode == 0 {
@@ -166,7 +141,6 @@ public enum InstallCommands {
             }
         }
 
-        // 6. Remove sudoers & engine installation directory (preserving user ~/.config/wg-kuma)
         try? fm.removeItem(atPath: ctx.paths.sudoersPath)
         try? fm.removeItem(atPath: ctx.paths.installRoot)
 

@@ -27,17 +27,20 @@ public struct AppRule: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.groupName = groupName ?? AppRule.makeGroupName(for: key)
     }
 
-    /// Generates a deterministic WG-Kuma Unix group name `wgk_<12hex>` compatible
-    /// with wgk-run.c, group.sh, and route.sh.
+    /// Generates a deterministic WG-Kuma Unix group name `wgk_<12hex>` shared with
+    /// `WGKumaEngineCore` and `engine/wgk-run.c`.
     public static func makeGroupName(for identifier: String) -> String {
         let digest = SHA256.hash(data: Data(identifier.utf8))
         let hex = digest.prefix(6).map { String(format: "%02x", $0) }.joined()
-        return "wgk_\(hex)"
+        return "\(EngineConstants.groupPrefix)\(hex)"
     }
 
     public static func isValidGroupName(_ name: String) -> Bool {
-        guard name.count == 16, name.hasPrefix("wgk_") else { return false }
-        return name.dropFirst(4).allSatisfy { ch in
+        guard name.count == EngineConstants.groupNameLength,
+              name.hasPrefix(EngineConstants.groupPrefix) else {
+            return false
+        }
+        return name.dropFirst(EngineConstants.groupPrefix.count).allSatisfy { ch in
             ("0"..."9").contains(ch) || ("a"..."f").contains(ch)
         }
     }

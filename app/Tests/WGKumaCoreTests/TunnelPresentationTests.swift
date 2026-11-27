@@ -22,19 +22,19 @@ struct TunnelPresentationTests {
         let en = L10n(language: .en)
 
         let needUpgrade = TunnelPresentation.lidSleepBadge(
-            engineInstalled: true, sleepPolicySupported: false,
+            engineInstalled: true, engineNeedsUpgrade: true,
             featureEnabled: false, active: false, powerSource: .ac, l10n: en
         )
         #expect(needUpgrade == BadgePresentation(text: "Upgrade Engine", tone: .orange))
 
         let active = TunnelPresentation.lidSleepBadge(
-            engineInstalled: true, sleepPolicySupported: true,
+            engineInstalled: true, engineNeedsUpgrade: false,
             featureEnabled: true, active: true, powerSource: .ac, l10n: en
         )
         #expect(active == BadgePresentation(text: "Awake Active", tone: .green))
 
         let paused = TunnelPresentation.lidSleepBadge(
-            engineInstalled: true, sleepPolicySupported: true,
+            engineInstalled: true, engineNeedsUpgrade: false,
             featureEnabled: true, active: false, powerSource: .battery, l10n: en
         )
         #expect(paused == BadgePresentation(text: "Paused on Battery", tone: .orange))

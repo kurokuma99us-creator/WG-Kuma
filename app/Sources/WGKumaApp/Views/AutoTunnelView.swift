@@ -1,5 +1,6 @@
 import SwiftUI
 import WGKumaCore
+import WGKumaAppCore
 
 private final class AutoTunnelUIState: ObservableObject {
     @Published var newSSID: String = ""
@@ -57,15 +58,15 @@ struct AutoTunnelView: View {
 
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(t("目前偵測網路：", "Detected Network:") + " " + TunnelPresentation.networkSummary(for: controller.networkMonitor.environment, l10n: l10n))
+                            Text(t("目前偵測網路：", "Detected Network:") + " " + TunnelPresentation.networkSummary(for: controller.networkEnvironment, l10n: l10n))
                                 .font(.callout.weight(.medium))
                             Text(locationHintText)
                                 .font(.caption)
-                                .foregroundStyle(controller.networkMonitor.isSSIDRedacted ? .orange : .secondary)
+                                .foregroundStyle(controller.isSSIDRedacted ? .orange : .secondary)
                         }
                         Spacer()
 
-                        if let ssid = controller.networkMonitor.environment.currentSSID {
+                        if let ssid = controller.networkEnvironment.currentSSID {
                             let alreadyAdded = controller.settings.autoTunnel.trustedSSIDs.contains {
                                 $0.caseInsensitiveCompare(ssid) == .orderedSame
                             }
@@ -77,17 +78,17 @@ struct AutoTunnelView: View {
                             .disabled(alreadyAdded)
                         }
 
-                        if controller.networkMonitor.locationAuthState != .authorized {
+                        if controller.locationAuthState != .authorized {
                             Button(t("請求定位權限", "Request Access")) {
-                                controller.networkMonitor.requestLocationPermission()
+                                controller.requestLocationPermission()
                             }
                             Button(t("開啟系統定位設定", "Location Settings")) {
-                                controller.networkMonitor.openLocationSettings()
+                                controller.openLocationSettings()
                             }
                         }
 
                         Button {
-                            controller.networkMonitor.refreshNow()
+                            controller.refreshNetworkState()
                         } label: {
                             Image(systemName: "arrow.clockwise")
                         }
@@ -128,7 +129,7 @@ struct AutoTunnelView: View {
                                     Text(ssid)
                                         .font(.body.monospaced())
                                     Spacer()
-                                    if let cur = controller.networkMonitor.environment.currentSSID,
+                                    if let cur = controller.networkEnvironment.currentSSID,
                                        GlobMatcher.matches(cur, pattern: ssid, caseInsensitive: controller.settings.autoTunnel.caseInsensitiveMatching) {
                                         Text(t("目前命中", "Matched"))
                                             .font(.caption2)
@@ -195,7 +196,7 @@ struct AutoTunnelView: View {
 
     private var locationHintText: String {
         let t = controller.l10n.t
-        if controller.networkMonitor.locationAuthState == .authorized {
+        if controller.locationAuthState == .authorized {
             return t("定位服務已授權，可即時讀取 Wi-Fi SSID 名稱。", "Location Services authorized; Wi-Fi SSID detection active.")
         }
         return t(

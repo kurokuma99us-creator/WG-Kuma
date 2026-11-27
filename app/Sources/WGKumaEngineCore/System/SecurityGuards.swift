@@ -4,17 +4,21 @@ import WGKumaCore
 
 public struct EngineCommandError: Error, LocalizedError, Equatable, Sendable {
     public let code: Int32
-    public let tag: String
+    public let tag: EngineErrorTag
     public let message: String
 
-    public init(code: Int32 = 1, tag: String = "ENGINE_ERROR", message: String) {
+    public init(code: Int32 = 1, tag: EngineErrorTag = .internalError, message: String) {
         self.code = code
         self.tag = tag
         self.message = message
     }
 
+    public func toPayload() -> EngineErrorPayload {
+        EngineErrorPayload(code: code, tag: tag, message: message)
+    }
+
     public var errorDescription: String? {
-        tag.isEmpty ? message : "\(tag): \(message)"
+        "\(tag.rawValue): \(message)"
     }
 }
 
@@ -24,19 +28,25 @@ public struct EnginePaths: Sendable {
     public let persistStateDir: String
     public let installRoot: String
     public let sudoersPath: String
+    public let wireguardRunDir: String
+    public let resolverDir: String
 
     public init(
         engineDir: String = EngineConstants.installedEngineDir,
         stateRoot: String = EngineConstants.stateRoot,
         persistStateDir: String = EngineConstants.persistStateDir,
         installRoot: String = EngineConstants.installRoot,
-        sudoersPath: String = EngineConstants.sudoersPath
+        sudoersPath: String = EngineConstants.sudoersPath,
+        wireguardRunDir: String = "/var/run/wireguard",
+        resolverDir: String = "/etc/resolver"
     ) {
         self.engineDir = engineDir
         self.stateRoot = stateRoot
         self.persistStateDir = persistStateDir
         self.installRoot = installRoot
         self.sudoersPath = sudoersPath
+        self.wireguardRunDir = wireguardRunDir
+        self.resolverDir = resolverDir
     }
 
     public var binDir: String { "\(engineDir)/bin" }
@@ -57,6 +67,8 @@ public struct EnginePaths: Sendable {
     public func sleepLockDir(_ user: String) -> String { "\(stateRoot)/.sleep-lock-\(user)" }
     public func groupLockDir() -> String { "\(stateRoot)/.group-lock" }
     public func sleepManagedMarker(_ user: String) -> String { "\(persistStateDir)/sleep-managed-\(user)" }
+    public func wireguardSocket(_ interfaceName: String) -> String { "\(wireguardRunDir)/\(interfaceName).sock" }
+    public func resolverFile(_ domain: String) -> String { "\(resolverDir)/\(domain)" }
 }
 
 public enum EngineValidators {
@@ -116,19 +128,19 @@ public enum EngineValidators {
         runner: CommandRunning
     ) throws {
         guard effectiveUID == 0 else {
-            throw EngineCommandError(code: 1, tag: "EPERM", message: "must run as root")
+            throw EngineCommandError(code: 1, tag: .permissionDenied, message: "must run as root")
         }
         guard isValidUsername(targetUser) else {
-            throw EngineCommandError(code: 1, tag: "BADUSER", message: "invalid target user: \(targetUser)")
+            throw EngineCommandError(code: 1, tag: .badUser, message: "invalid target user: \(targetUser)")
         }
         let idCheck = runner.run("/usr/bin/id", arguments: [targetUser])
         guard idCheck.exitCode == 0 else {
-            throw EngineCommandError(code: 1, tag: "BADUSER", message: "no such user: \(targetUser)")
+            throw EngineCommandError(code: 1, tag: .badUser, message: "no such user: \(targetUser)")
         }
         if let sudoUser, !sudoUser.isEmpty, sudoUser != "root", targetUser != sudoUser {
             throw EngineCommandError(
                 code: 1,
-                tag: "EPERM",
+                tag: .permissionDenied,
                 message: "refusing: asked to act for '\(targetUser)' but invoked by '\(sudoUser)'"
             )
         }
@@ -136,12 +148,21 @@ public enum EngineValidators {
 }
 
 /// Root-owned filesystem safety helpers enforcing non-symlink checks, strict permissions,
-/// and atomic write-then-rename semantics.
+/// injectable executable checks, and atomic write-then-rename semantics.
 public struct RootFileSystem: Sendable {
     public let requireRootOwnership: Bool
+    private let executableChecker: @Sendable (String) -> Bool
 
-    public init(requireRootOwnership: Bool = true) {
+    public init(
+        requireRootOwnership: Bool = true,
+        executableChecker: @escaping @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) {
         self.requireRootOwnership = requireRootOwnership
+        self.executableChecker = executableChecker
+    }
+
+    public func isExecutable(_ path: String) -> Bool {
+        executableChecker(path)
     }
 
     public func isSymlink(_ path: String) -> Bool {
@@ -185,30 +206,36 @@ public struct RootFileSystem: Sendable {
         return true
     }
 
+    public func ensurePublicDir(_ path: String, mode: mode_t = 0o755) {
+        guard !isSymlink(path) else { return }
+        try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        _ = chmod(path, mode)
+    }
+
     public func ensureRootDir(_ path: String) throws {
         guard !isSymlink(path) else {
-            throw EngineCommandError(code: 1, tag: "UNSAFE_DIR", message: "symlink not allowed at \(path)")
+            throw EngineCommandError(code: 1, tag: .unsafeDirectory, message: "symlink not allowed at \(path)")
         }
         var st = stat()
         if lstat(path, &st) != 0 {
             if mkdir(path, 0o700) != 0 && errno != EEXIST {
-                throw EngineCommandError(code: 1, tag: "MKDIR_FAIL", message: "cannot create directory \(path)")
+                throw EngineCommandError(code: 1, tag: .fileOperationFailed, message: "cannot create directory \(path)")
             }
             guard lstat(path, &st) == 0 else {
-                throw EngineCommandError(code: 1, tag: "UNSAFE_DIR", message: "cannot stat \(path)")
+                throw EngineCommandError(code: 1, tag: .unsafeDirectory, message: "cannot stat \(path)")
             }
         }
         guard (st.st_mode & S_IFMT) == S_IFDIR else {
-            throw EngineCommandError(code: 1, tag: "UNSAFE_DIR", message: "expected directory at \(path)")
+            throw EngineCommandError(code: 1, tag: .unsafeDirectory, message: "expected directory at \(path)")
         }
         if requireRootOwnership {
             guard st.st_uid == 0 else {
-                throw EngineCommandError(code: 1, tag: "UNSAFE_DIR", message: "directory not owned by root: \(path)")
+                throw EngineCommandError(code: 1, tag: .unsafeDirectory, message: "directory not owned by root: \(path)")
             }
             _ = chown(path, 0, 0)
         }
         guard chmod(path, 0o700) == 0 else {
-            throw EngineCommandError(code: 1, tag: "CHMOD_FAIL", message: "cannot chmod 0700 \(path)")
+            throw EngineCommandError(code: 1, tag: .fileOperationFailed, message: "cannot chmod 0700 \(path)")
         }
     }
 
@@ -217,14 +244,14 @@ public struct RootFileSystem: Sendable {
         let base = (path as NSString).lastPathComponent
         if verifyParentSafeDir {
             guard safeRootDir(dir) else {
-                throw EngineCommandError(code: 1, tag: "UNSAFE_DIR", message: "unsafe parent directory for \(path)")
+                throw EngineCommandError(code: 1, tag: .unsafeDirectory, message: "unsafe parent directory for \(path)")
             }
         }
         let template = "\(dir)/.\(base).XXXXXX"
         var buf = Array(template.utf8CString)
         let fd = buf.withUnsafeMutableBufferPointer { mkstemp($0.baseAddress) }
         guard fd >= 0 else {
-            throw EngineCommandError(code: 1, tag: "WRITE_FAIL", message: "mkstemp failed in \(dir)")
+            throw EngineCommandError(code: 1, tag: .fileOperationFailed, message: "mkstemp failed in \(dir)")
         }
         let tmpPath = String(cString: buf)
         var renamed = false
@@ -241,13 +268,13 @@ public struct RootFileSystem: Sendable {
             }
             guard n > 0 else {
                 close(fd)
-                throw EngineCommandError(code: 1, tag: "WRITE_FAIL", message: "write failed for \(path)")
+                throw EngineCommandError(code: 1, tag: .fileOperationFailed, message: "write failed for \(path)")
             }
             written += n
         }
         guard fchmod(fd, mode) == 0 else {
             close(fd)
-            throw EngineCommandError(code: 1, tag: "CHMOD_FAIL", message: "fchmod failed for \(path)")
+            throw EngineCommandError(code: 1, tag: .fileOperationFailed, message: "fchmod failed for \(path)")
         }
         if requireRootOwnership {
             _ = fchown(fd, 0, 0)
@@ -255,7 +282,7 @@ public struct RootFileSystem: Sendable {
         close(fd)
 
         guard rename(tmpPath, path) == 0 else {
-            throw EngineCommandError(code: 1, tag: "WRITE_FAIL", message: "atomic rename failed for \(path)")
+            throw EngineCommandError(code: 1, tag: .fileOperationFailed, message: "atomic rename failed for \(path)")
         }
         renamed = true
     }
@@ -269,7 +296,7 @@ public struct RootFileSystem: Sendable {
         var buf = Array(template.utf8CString)
         let fd = buf.withUnsafeMutableBufferPointer { mkstemp($0.baseAddress) }
         guard fd >= 0 else {
-            throw EngineCommandError(code: 1, tag: "TMP_FAIL", message: "mkstemp failed for \(prefix)")
+            throw EngineCommandError(code: 1, tag: .fileOperationFailed, message: "mkstemp failed for \(prefix)")
         }
         _ = fchmod(fd, 0o600)
         if requireRootOwnership {
@@ -315,7 +342,7 @@ public final class OperationLock: @unchecked Sendable {
             do {
                 try acquireOnce()
                 return
-            } catch let err as EngineCommandError where err.code == 9 && attempt < retries {
+            } catch let err as EngineCommandError where err.tag == .busy && attempt < retries {
                 attempt += 1
                 clock.sleep(milliseconds: retryDelayMs)
             }
@@ -325,28 +352,28 @@ public final class OperationLock: @unchecked Sendable {
     private func acquireOnce() throws {
         if mkdir(lockDir, 0o700) != 0 {
             guard fs.safeRootDir(lockDir) else {
-                throw EngineCommandError(code: 1, tag: "UNSAFE_LOCK", message: "unsafe WG-Kuma operation lock")
+                throw EngineCommandError(code: 1, tag: .unsafeLock, message: "unsafe WG-Kuma operation lock")
             }
             let pidFile = "\(lockDir)/pid"
             if let data = fs.readPrivateFile(pidFile),
                let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                let pid = Int32(raw), EngineValidators.isValidPID(pid), kill(pid, 0) == 0 {
-                throw EngineCommandError(code: 9, tag: "BUSY", message: "another WG-Kuma operation is running")
+                throw EngineCommandError(code: 9, tag: .busy, message: "another WG-Kuma operation is running")
             } else if fs.pathExistsOrSymlink(pidFile) && !fs.safeStateFile(pidFile) {
-                throw EngineCommandError(code: 1, tag: "UNSAFE_LOCK", message: "unsafe WG-Kuma operation lock state")
+                throw EngineCommandError(code: 1, tag: .unsafeLock, message: "unsafe WG-Kuma operation lock state")
             } else if !fs.pathExistsOrSymlink(pidFile) {
                 var st = stat()
                 if lstat(lockDir, &st) == 0 {
                     let mtime = Int64(st.st_mtimespec.tv_sec)
                     let now = clock.nowUnix()
                     if mtime > 0 && (now - mtime) < 30 {
-                        throw EngineCommandError(code: 9, tag: "BUSY", message: "another WG-Kuma operation is starting")
+                        throw EngineCommandError(code: 9, tag: .busy, message: "another WG-Kuma operation is starting")
                     }
                 }
             }
             _ = unlink(pidFile)
             guard rmdir(lockDir) == 0, mkdir(lockDir, 0o700) == 0 else {
-                throw EngineCommandError(code: 9, tag: "BUSY", message: "another WG-Kuma operation is running")
+                throw EngineCommandError(code: 9, tag: .busy, message: "another WG-Kuma operation is running")
             }
         }
         held = true
@@ -382,15 +409,22 @@ public struct ProcessInspector: Sendable {
     public let runner: CommandRunning
     public let paths: EnginePaths
     public let clock: EngineClock
+    public let signaler: ProcessSignaling
 
-    public init(runner: CommandRunning, paths: EnginePaths, clock: EngineClock) {
+    public init(
+        runner: CommandRunning,
+        paths: EnginePaths,
+        clock: EngineClock,
+        signaler: ProcessSignaling = PosixProcessSignaler()
+    ) {
         self.runner = runner
         self.paths = paths
         self.clock = clock
+        self.signaler = signaler
     }
 
     public func rootProcessMatchesPrefix(_ pid: Int32, prefix: String) -> Bool {
-        guard EngineValidators.isValidPID(pid), kill(pid, 0) == 0 else { return false }
+        guard EngineValidators.isValidPID(pid), signaler.isAlive(pid) else { return false }
         let uidOut = runner.run("/bin/ps", arguments: ["-ww", "-p", "\(pid)", "-o", "uid="])
         guard uidOut.exitCode == 0, uidOut.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "0" else {
             return false
@@ -402,7 +436,7 @@ public struct ProcessInspector: Sendable {
     }
 
     public func isWireGuardProcess(_ pid: Int32) -> Bool {
-        guard EngineValidators.isValidPID(pid), kill(pid, 0) == 0 else { return false }
+        guard EngineValidators.isValidPID(pid), signaler.isAlive(pid) else { return false }
         let uidOut = runner.run("/bin/ps", arguments: ["-ww", "-p", "\(pid)", "-o", "uid="])
         guard uidOut.exitCode == 0, uidOut.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "0" else {
             return false
@@ -421,7 +455,7 @@ public struct ProcessInspector: Sendable {
     }
 
     public func userOwnsPID(user: String, pid: Int32) -> Bool {
-        guard EngineValidators.isValidPID(pid), kill(pid, 0) == 0 else { return false }
+        guard EngineValidators.isValidPID(pid), signaler.isAlive(pid) else { return false }
         let expected = runner.run("/usr/bin/id", arguments: ["-u", user])
         guard expected.exitCode == 0 else { return false }
         let expectedUID = expected.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -434,13 +468,13 @@ public struct ProcessInspector: Sendable {
     @discardableResult
     public func stopVerifiedProcess(_ pid: Int32, matcher: (Int32) -> Bool) -> Bool {
         guard matcher(pid) else { return true }
-        _ = kill(pid, SIGTERM)
+        signaler.sendSignal(SIGTERM, to: pid)
         for _ in 0..<30 {
             if !matcher(pid) { return true }
             clock.sleep(milliseconds: 100)
         }
         if matcher(pid) {
-            _ = kill(pid, SIGKILL)
+            signaler.sendSignal(SIGKILL, to: pid)
             for _ in 0..<20 {
                 if !matcher(pid) { return true }
                 clock.sleep(milliseconds: 100)

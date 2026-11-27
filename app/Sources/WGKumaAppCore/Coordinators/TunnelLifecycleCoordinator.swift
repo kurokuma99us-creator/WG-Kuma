@@ -1,47 +1,53 @@
 import Foundation
 import WGKumaCore
 
-struct DDNSCheckOutcome {
-    let checkedAt: Date
-    let updatedEndpointIP: String?
-    let message: String
+public struct DDNSCheckOutcome: Equatable, Sendable {
+    public let checkedAt: Date
+    public let updatedEndpointIP: String?
+    public let message: String
+
+    public init(checkedAt: Date, updatedEndpointIP: String?, message: String) {
+        self.checkedAt = checkedAt
+        self.updatedEndpointIP = updatedEndpointIP
+        self.message = message
+    }
 }
 
-/// Owns tunnel connect/disconnect, Kill Switch enforcement, PF rule drift self-healing,
-/// live mode/DNS/subnet switching, and DDNS endpoint health checks.
+/// Owns tunnel connect/disconnect, Kill Switch PF locking, live mode/DNS/subnet switching,
+/// and DDNS endpoint health checks.
 @MainActor
-final class TunnelLifecycleCoordinator {
+public final class TunnelLifecycleCoordinator {
     private let engine: EngineControlling
-    private let ddnsMonitor: DDNSMonitor
+    private let ddnsMonitor: DDNSMonitoring
 
     private var statusPollTask: Task<Void, Never>?
     private var isCheckingDDNS = false
     private var lastStaleCheckAt: Date = .distantPast
 
-    init(engine: EngineControlling, ddnsMonitor: DDNSMonitor) {
+    public init(engine: EngineControlling, ddnsMonitor: DDNSMonitoring) {
         self.engine = engine
         self.ddnsMonitor = ddnsMonitor
     }
 
-    func stopMonitoring() {
+    public func stopMonitoring() {
         statusPollTask?.cancel()
         statusPollTask = nil
         ddnsMonitor.stop()
     }
 
-    func updateDDNSInterval(_ seconds: Int) {
+    public func updateDDNSInterval(_ seconds: Int) {
         ddnsMonitor.updateInterval(seconds)
     }
 
-    func startDDNSMonitor(intervalSeconds: Int, onTick: @escaping () async -> Void) {
+    public func startDDNSMonitor(intervalSeconds: Int, onTick: @escaping () async -> Void) {
         ddnsMonitor.start(intervalSeconds: intervalSeconds, onTick: onTick)
     }
 
-    func stopDDNSMonitor() {
+    public func stopDDNSMonitor() {
         ddnsMonitor.stop()
     }
 
-    func startStatusPolling(intervalNanoseconds: UInt64 = 5_000_000_000, onPoll: @escaping () async -> Void) {
+    public func startStatusPolling(intervalNanoseconds: UInt64 = 5_000_000_000, onPoll: @escaping () async -> Void) {
         statusPollTask?.cancel()
         statusPollTask = Task {
             while !Task.isCancelled {
@@ -52,13 +58,13 @@ final class TunnelLifecycleCoordinator {
         }
     }
 
-    func applyPFRules(
+    public func applyPFRules(
         settings: AppSettings,
         enabledGroups: [String],
         blocksOnly: Bool,
         log: (LogCategory, LogLevel, String) -> Void
     ) async throws {
-        guard engine.isEngineInstalled() else { return }
+        guard engine.isEngineInstalled(), !engine.needsEngineUpgrade() else { return }
         if settings.routingMode == .global && !blocksOnly {
             _ = try await engine.applyRoutes(groups: [], blocksOnly: false, localNetwork: false, tunnelInbound: false)
             return
@@ -72,7 +78,7 @@ final class TunnelLifecycleCoordinator {
         log(.pf, .info, out.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    func connect(
+    public func connect(
         profileId: String,
         reason: String,
         settings: AppSettings,
@@ -104,7 +110,7 @@ final class TunnelLifecycleCoordinator {
         return try await engine.fetchStatus()
     }
 
-    func disconnect(
+    public func disconnect(
         releaseDirect: Bool,
         reason: String,
         settings: AppSettings,
@@ -133,7 +139,7 @@ final class TunnelLifecycleCoordinator {
         return (try? await engine.fetchStatus()) ?? LiveTunnelMetrics()
     }
 
-    func applyLiveRoutingAndDNSConfig(
+    public func applyLiveRoutingAndDNSConfig(
         settings: AppSettings,
         enabledRules: [AppRule],
         reapplyPF: Bool,
@@ -158,12 +164,12 @@ final class TunnelLifecycleCoordinator {
         return try await engine.fetchStatus()
     }
 
-    func checkDDNS(
+    public func checkDDNS(
         reason: String,
         l10n: L10n,
         log: (LogCategory, LogLevel, String) -> Void
     ) async -> DDNSCheckOutcome? {
-        guard engine.isEngineInstalled(), !isCheckingDDNS else { return nil }
+        guard engine.isEngineInstalled(), !engine.needsEngineUpgrade(), !isCheckingDDNS else { return nil }
         isCheckingDDNS = true
         defer { isCheckingDDNS = false }
 
@@ -188,7 +194,7 @@ final class TunnelLifecycleCoordinator {
         }
     }
 
-    func shouldTriggerStaleHandshakeCheck(latestHandshake: Date?, now: Date = Date()) -> Bool {
+    public func shouldTriggerStaleHandshakeCheck(latestHandshake: Date?, now: Date = Date()) -> Bool {
         guard let hs = latestHandshake else { return false }
         if now.timeIntervalSince(hs) > 150 && now.timeIntervalSince(lastStaleCheckAt) > 30 {
             lastStaleCheckAt = now

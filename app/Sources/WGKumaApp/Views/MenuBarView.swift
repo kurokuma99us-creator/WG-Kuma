@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import WGKumaCore
+import WGKumaAppCore
 
 struct MenuBarView: View {
     @EnvironmentObject private var controller: TunnelController
@@ -18,7 +19,7 @@ struct MenuBarView: View {
         )
         let lidNote = TunnelPresentation.lidSleepMenuBarNote(
             engineInstalled: controller.engineInstalled,
-            sleepPolicySupported: controller.sleepPolicySupported,
+            engineNeedsUpgrade: controller.engineNeedsUpgrade,
             featureEnabled: controller.settings.preventLidSleepOnAC,
             active: controller.lidSleepPreventionActive,
             powerSource: controller.powerSnapshot.source,
@@ -49,7 +50,7 @@ struct MenuBarView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(controller.tunnelState.isConnected ? .red : .accentColor)
-                .disabled(controller.isBusy || !controller.engineInstalled || controller.profiles.isEmpty)
+                .disabled(controller.isBusy || !controller.isEngineReady || controller.profiles.isEmpty)
             }
 
             if !controller.engineInstalled || controller.engineNeedsUpgrade {
@@ -71,9 +72,9 @@ struct MenuBarView: View {
             }
 
             HStack(spacing: 8) {
-                Image(systemName: TunnelPresentation.networkIcon(for: controller.networkMonitor.environment))
+                Image(systemName: TunnelPresentation.networkIcon(for: controller.networkEnvironment))
                     .foregroundStyle(.secondary)
-                Text(TunnelPresentation.networkSummary(for: controller.networkMonitor.environment, l10n: l10n))
+                Text(TunnelPresentation.networkSummary(for: controller.networkEnvironment, l10n: l10n))
                     .font(.caption)
                     .lineLimit(1)
                 Spacer()
@@ -158,7 +159,7 @@ struct MenuBarView: View {
                     .controlSize(.mini)
                     .disabled(
                         controller.isUpdatingSleepPolicy ||
-                        (!controller.settings.preventLidSleepOnAC && (!controller.engineInstalled || !controller.sleepPolicySupported))
+                        (!controller.settings.preventLidSleepOnAC && !controller.isEngineReady)
                     )
                 }
             }
@@ -198,7 +199,7 @@ struct MenuBarView: View {
                         .foregroundStyle(.secondary)
                     ForEach(controller.enabledAppRules.prefix(5)) { rule in
                         HStack(spacing: 6) {
-                            Image(nsImage: controller.appDiscovery.icon(for: rule.path))
+                            Image(nsImage: controller.appIcon(for: rule.path))
                                 .resizable()
                                 .frame(width: 16, height: 16)
                             Text(rule.name)

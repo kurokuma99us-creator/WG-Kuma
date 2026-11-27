@@ -2,25 +2,12 @@ import Foundation
 import AppKit
 import WGKumaCore
 
-struct DiscoveredApp: Identifiable, Hashable {
-    let id: String
-    let name: String
-    let bundleIdentifier: String?
-    let path: String
-    let isCLI: Bool
-    let isUnsupportedWebKit: Bool
-}
-
-struct RunningAppStatus: Equatable {
-    let isRunning: Bool
-    let isInVPNGroup: Bool
-    let pids: [pid_t]
-}
-
-final class AppDiscoveryService {
+public final class AppDiscoveryService: AppDiscovering {
     private var iconCache: [String: NSImage] = [:]
 
-    func discoverInstalledApps() -> [DiscoveredApp] {
+    public init() {}
+
+    public func discoverInstalledApps() -> [DiscoveredApp] {
         let fm = FileManager.default
         let searchRoots: [URL] = [
             URL(fileURLWithPath: "/Applications"),
@@ -72,7 +59,7 @@ final class AppDiscoveryService {
         return results.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    func icon(for path: String) -> NSImage {
+    public func icon(for path: String) -> NSImage {
         if let cached = iconCache[path] {
             return cached
         }
@@ -82,7 +69,7 @@ final class AppDiscoveryService {
         return img
     }
 
-    func runningStatus(for rule: AppRule) -> RunningAppStatus {
+    public func runningStatus(for rule: AppRule) -> RunningAppStatus {
         let running = matchingRunningApplications(for: rule)
         guard !running.isEmpty else {
             return RunningAppStatus(isRunning: false, isInVPNGroup: false, pids: [])
@@ -98,7 +85,7 @@ final class AppDiscoveryService {
         return RunningAppStatus(isRunning: true, isInVPNGroup: inGroup, pids: pids)
     }
 
-    func matchingRunningApplications(for rule: AppRule) -> [NSRunningApplication] {
+    public func matchingRunningApplications(for rule: AppRule) -> [NSRunningApplication] {
         NSWorkspace.shared.runningApplications.filter { app in
             if let ruleBid = rule.bundleIdentifier, let appBid = app.bundleIdentifier,
                !ruleBid.isEmpty, ruleBid.caseInsensitiveCompare(appBid) == .orderedSame {
@@ -112,7 +99,7 @@ final class AppDiscoveryService {
         }
     }
 
-    func terminateAppAndWait(for rule: AppRule, timeoutSeconds: Double = 3.5) async {
+    public func terminateAppAndWait(for rule: AppRule, timeoutSeconds: Double = 3.5) async {
         let apps = await MainActor.run { matchingRunningApplications(for: rule) }
         guard !apps.isEmpty else { return }
 
@@ -138,7 +125,7 @@ final class AppDiscoveryService {
         try? await Task.sleep(nanoseconds: 250_000_000)
     }
 
-    func openNormally(path: String) {
+    public func openNormally(path: String) {
         let url = URL(fileURLWithPath: path)
         let cfg = NSWorkspace.OpenConfiguration()
         NSWorkspace.shared.openApplication(at: url, configuration: cfg, completionHandler: nil)
@@ -150,21 +137,11 @@ final class AppDiscoveryService {
     }
 
     private func processGID(pid: pid_t) -> gid_t? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
-        proc.arguments = ["-o", "rgid=", "-p", "\(pid)"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if let val = UInt32(text) {
-                return gid_t(val)
-            }
-        } catch {}
-        return nil
+        guard let out = try? SubprocessRunner.runSync(executable: "/bin/ps", arguments: ["-o", "rgid=", "-p", "\(pid)"]),
+              out.exitCode == 0 else {
+            return nil
+        }
+        let text = out.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return UInt32(text).map { gid_t($0) }
     }
 }

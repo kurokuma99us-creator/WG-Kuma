@@ -1,5 +1,6 @@
 import SwiftUI
 import WGKumaCore
+import WGKumaAppCore
 
 private final class SettingsUIState: ObservableObject {
     @Published var splitDomainsText: String = ""
@@ -17,7 +18,7 @@ struct SettingsView: View {
         let t = l10n.t
         let sleepBadge = TunnelPresentation.lidSleepBadge(
             engineInstalled: controller.engineInstalled,
-            sleepPolicySupported: controller.sleepPolicySupported,
+            engineNeedsUpgrade: controller.engineNeedsUpgrade,
             featureEnabled: controller.settings.preventLidSleepOnAC,
             active: controller.lidSleepPreventionActive,
             powerSource: controller.powerSnapshot.source,
@@ -196,7 +197,7 @@ struct SettingsView: View {
                     .toggleStyle(.switch)
                     .disabled(
                         controller.isUpdatingSleepPolicy ||
-                        (!controller.settings.preventLidSleepOnAC && (!controller.engineInstalled || !controller.sleepPolicySupported))
+                        (!controller.settings.preventLidSleepOnAC && !controller.isEngineReady)
                     )
 
                     HStack(spacing: 10) {
@@ -221,7 +222,7 @@ struct SettingsView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "arrow.up.circle.fill")
                                 .foregroundStyle(.orange)
-                            Text(t("需要更新特權引擎至 v\(EngineConstants.engineVersion) 才能使用最新原生引擎與合蓋休眠控制。", "Upgrade the privileged engine to v\(EngineConstants.engineVersion) to enable native engine and lid-close sleep control."))
+                            Text(t("需要更新特權引擎至 v\(EngineConstants.engineVersion) 以同步最新強型別控制協議。", "Upgrade the privileged engine to v\(EngineConstants.engineVersion) to sync the latest typed IPC protocol."))
                                 .font(.caption)
                             Spacer()
                             Button(t("立即更新引擎", "Upgrade Engine")) {
@@ -243,9 +244,9 @@ struct SettingsView: View {
 
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(controller.engineInstalled
-                                 ? t("狀態：已安裝（v\(controller.engine.installedVersion() ?? "?") · Swift 原生引擎）", "Status: Installed (v\(controller.engine.installedVersion() ?? "?") · Native Swift Engine)")
-                                 : t("狀態：尚未安裝或需升級", "Status: Not Installed / Upgrade Required"))
+                            Text(controller.isEngineReady
+                                 ? t("狀態：已安裝（v\(controller.installedEngineVersion ?? "?") · Swift 原生引擎）", "Status: Installed (v\(controller.installedEngineVersion ?? "?") · Native Swift Engine)")
+                                 : t("狀態：尚未安裝或需升級至 v\(EngineConstants.engineVersion)", "Status: Not Installed / Upgrade to v\(EngineConstants.engineVersion) Required"))
                                 .font(.callout.weight(.medium))
                             Text("\(EngineConstants.installedEngineBinary) · Anchor: \(EngineConstants.pfAnchor)")
                                 .font(.caption2.monospaced())
@@ -253,7 +254,7 @@ struct SettingsView: View {
                         }
                         Spacer()
 
-                        Button(controller.engineInstalled ? t("重新安裝引擎", "Reinstall") : t("安裝特權引擎", "Install Engine")) {
+                        Button(controller.isEngineReady ? t("重新安裝引擎", "Reinstall") : t("安裝特權引擎", "Install Engine")) {
                             Task { await controller.installEngine() }
                         }
                         .disabled(controller.isBusy)

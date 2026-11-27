@@ -1,20 +1,21 @@
 import Foundation
 import WGKumaCore
 
-final class ProfileStore {
+public final class ProfileStore: ProfileStoring {
     private struct ProfileMetadata: Codable {
         var displayNames: [String: String]
     }
 
-    let configDir: URL
-    let profilesDir: URL
+    public let configDir: URL
+    public let profilesDir: URL
     private let metaURL: URL
 
-    init() {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        self.configDir = home.appendingPathComponent(".config/wg-kuma", isDirectory: true)
-        self.profilesDir = configDir.appendingPathComponent("profiles", isDirectory: true)
-        self.metaURL = configDir.appendingPathComponent("profiles-meta.json")
+    public init(configDir: URL? = nil) {
+        let resolvedConfig = configDir ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/wg-kuma", isDirectory: true)
+        self.configDir = resolvedConfig
+        self.profilesDir = resolvedConfig.appendingPathComponent("profiles", isDirectory: true)
+        self.metaURL = resolvedConfig.appendingPathComponent("profiles-meta.json")
         ensureDirectories()
     }
 
@@ -41,7 +42,7 @@ final class ProfileStore {
         }
     }
 
-    func loadAll() -> [WireGuardProfile] {
+    public func loadAll() -> [WireGuardProfile] {
         ensureDirectories()
         let meta = loadMetadata()
         let fm = FileManager.default
@@ -64,7 +65,7 @@ final class ProfileStore {
     }
 
     @discardableResult
-    func save(name: String, rawConfig: String, existingId: String? = nil) throws -> WireGuardProfile {
+    public func save(name: String, rawConfig: String, existingId: String? = nil) throws -> WireGuardProfile {
         ensureDirectories()
         let parsed = try WireGuardConfigParser.parse(rawConfig)
 
@@ -95,7 +96,7 @@ final class ProfileStore {
     }
 
     @discardableResult
-    func importFile(url: URL) throws -> WireGuardProfile {
+    public func importFile(url: URL) throws -> WireGuardProfile {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         let raw = try String(contentsOf: url, encoding: .utf8)
@@ -103,7 +104,7 @@ final class ProfileStore {
         return try save(name: defaultName, rawConfig: raw, existingId: nil)
     }
 
-    func delete(id: String) throws {
+    public func delete(id: String) throws {
         let targetURL = profilesDir.appendingPathComponent("\(id).conf")
         if FileManager.default.fileExists(atPath: targetURL.path) {
             try FileManager.default.removeItem(at: targetURL)

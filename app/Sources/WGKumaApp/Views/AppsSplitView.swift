@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import WGKumaCore
+import WGKumaAppCore
 
 private final class AppsSplitState: ObservableObject {
     @Published var searchText = ""
@@ -31,7 +32,6 @@ struct AppsSplitView: View {
     var body: some View {
         let t = controller.l10n.t
         VStack(spacing: 0) {
-            // Top Toolbar
             VStack(spacing: 10) {
                 HStack {
                     TextField(t("搜尋應用程式名稱或 Bundle ID...", "Search apps..."), text: $ui.searchText)
@@ -79,7 +79,7 @@ struct AppsSplitView: View {
                     Section(t("自訂應用與 CLI 工具", "Custom Apps & CLI Binaries")) {
                         ForEach(customRules) { rule in
                             HStack(spacing: 10) {
-                                Image(nsImage: controller.appDiscovery.icon(for: rule.path))
+                                Image(nsImage: controller.appIcon(for: rule.path))
                                     .resizable()
                                     .frame(width: 26, height: 26)
                                 VStack(alignment: .leading, spacing: 2) {
@@ -114,7 +114,7 @@ struct AppsSplitView: View {
                         let r = controller.rule(for: app)
                         let status = controller.runningAppStatuses[app.path]
                         HStack(spacing: 10) {
-                            Image(nsImage: controller.appDiscovery.icon(for: app.path))
+                            Image(nsImage: controller.appIcon(for: app.path))
                                 .resizable()
                                 .frame(width: 28, height: 28)
 
@@ -172,7 +172,7 @@ struct AppsSplitView: View {
                             ))
                             .labelsHidden()
                             .toggleStyle(.switch)
-                            .disabled(app.isUnsupportedWebKit || !controller.engineInstalled)
+                            .disabled(app.isUnsupportedWebKit || !controller.isEngineReady)
                         }
                         .padding(.vertical, 3)
                     }

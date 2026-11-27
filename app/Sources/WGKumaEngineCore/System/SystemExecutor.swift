@@ -1,17 +1,8 @@
 import Foundation
 import Darwin
+import WGKumaCore
 
-public struct ExecResult: Equatable, Sendable {
-    public let exitCode: Int32
-    public let stdout: String
-    public let stderr: String
-
-    public init(exitCode: Int32, stdout: String = "", stderr: String = "") {
-        self.exitCode = exitCode
-        self.stdout = stdout
-        self.stderr = stderr
-    }
-}
+public typealias ExecResult = SubprocessOutput
 
 public protocol CommandRunning: Sendable {
     func run(
@@ -43,6 +34,25 @@ public protocol EngineClock: Sendable {
     func sleep(milliseconds: Int)
 }
 
+public protocol ProcessSignaling: Sendable {
+    func isAlive(_ pid: Int32) -> Bool
+    @discardableResult
+    func sendSignal(_ sig: Int32, to pid: Int32) -> Bool
+}
+
+public struct PosixProcessSignaler: ProcessSignaling {
+    public init() {}
+
+    public func isAlive(_ pid: Int32) -> Bool {
+        Darwin.kill(pid, 0) == 0
+    }
+
+    @discardableResult
+    public func sendSignal(_ sig: Int32, to pid: Int32) -> Bool {
+        Darwin.kill(pid, sig) == 0
+    }
+}
+
 public struct SystemClock: EngineClock {
     public init() {}
 
@@ -56,8 +66,8 @@ public struct SystemClock: EngineClock {
     }
 }
 
-/// Safe POSIX subprocess runner with concurrent stdout/stderr draining (no pipe deadlock)
-/// and detached daemon spawning via `posix_spawn` + `/dev/null` fd actions + `POSIX_SPAWN_CLOEXEC_DEFAULT`.
+/// Safe POSIX subprocess runner delegating synchronous execution to `WGKumaCore.SubprocessRunner`
+/// and spawning detached daemons via `posix_spawn` + `/dev/null` fd actions + `POSIX_SPAWN_CLOEXEC_DEFAULT`.
 public final class PosixCommandRunner: CommandRunning, Sendable {
     public init() {}
 
@@ -72,69 +82,20 @@ public final class PosixCommandRunner: CommandRunning, Sendable {
         stdin: String?,
         environment: [String: String]?
     ) -> ExecResult {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: executable)
-        proc.arguments = arguments
-
         var env = Self.baseEnvironment
         if let extra = environment {
             for (k, v) in extra { env[k] = v }
         }
-        proc.environment = env
-
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = errPipe
-
-        var inPipe: Pipe?
-        if stdin != nil {
-            let p = Pipe()
-            proc.standardInput = p
-            inPipe = p
-        } else {
-            proc.standardInput = FileHandle.nullDevice
-        }
-
         do {
-            try proc.run()
+            return try SubprocessRunner.runSync(
+                executable: executable,
+                arguments: arguments,
+                stdin: stdin,
+                environment: env
+            )
         } catch {
             return ExecResult(exitCode: 127, stdout: "", stderr: error.localizedDescription)
         }
-
-        if let stdin, let inPipe {
-            if let data = stdin.data(using: .utf8) {
-                inPipe.fileHandleForWriting.write(data)
-            }
-            try? inPipe.fileHandleForWriting.close()
-        }
-
-        // Drain stdout & stderr concurrently so large output on either pipe can never deadlock.
-        let group = DispatchGroup()
-        let lock = NSLock()
-        var outData = Data()
-        var errData = Data()
-
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            let d = outPipe.fileHandleForReading.readDataToEndOfFile()
-            lock.lock(); outData = d; lock.unlock()
-            group.leave()
-        }
-
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            let d = errPipe.fileHandleForReading.readDataToEndOfFile()
-            lock.lock(); errData = d; lock.unlock()
-            group.leave()
-        }
-
-        group.wait()
-        proc.waitUntilExit()
-
-        let stdout = String(data: outData, encoding: .utf8) ?? ""
-        let stderr = String(data: errData, encoding: .utf8) ?? ""
-        return ExecResult(exitCode: proc.terminationStatus, stdout: stdout, stderr: stderr)
     }
 
     public func spawnDetached(
@@ -142,8 +103,6 @@ public final class PosixCommandRunner: CommandRunning, Sendable {
         arguments: [String],
         environment: [String: String]?
     ) throws -> Int32 {
-        // Wrap via /usr/bin/nohup so SIGHUP is ignored before exec, while posix_spawn
-        // closes inherited pipes (POSIX_SPAWN_CLOEXEC_DEFAULT) and binds fds 0/1/2 to /dev/null.
         let argvStrings = ["/usr/bin/nohup", executable] + arguments
         var env = Self.baseEnvironment
         if let extra = environment {
@@ -177,7 +136,7 @@ public final class PosixCommandRunner: CommandRunning, Sendable {
         var childPID: pid_t = 0
         let rc = posix_spawn(&childPID, "/usr/bin/nohup", &fileActions, &attrs, cArgs, cEnv)
         guard rc == 0 else {
-            throw EngineCommandError(code: 1, tag: "SPAWN_ERROR", message: "posix_spawn failed: \(String(cString: strerror(rc)))")
+            throw EngineCommandError(code: 1, tag: .spawnFailed, message: "posix_spawn failed: \(String(cString: strerror(rc)))")
         }
         return childPID
     }

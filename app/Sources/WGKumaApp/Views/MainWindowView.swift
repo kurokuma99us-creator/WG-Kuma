@@ -1,5 +1,6 @@
 import SwiftUI
 import WGKumaCore
+import WGKumaAppCore
 
 enum SidebarSection: String, CaseIterable, Identifiable {
     case dashboard
@@ -112,12 +113,12 @@ struct MainWindowView: View {
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
                 Text(controller.engineNeedsUpgrade
-                     ? t("特權引擎有新版本可更新", "Privileged Engine Update Available")
+                     ? t("特權引擎有新版本（v\(EngineConstants.engineVersion)）可更新", "Privileged Engine v\(EngineConstants.engineVersion) Update Available")
                      : t("首次使用需安裝特權網路引擎", "One-Time Privileged Engine Setup Required"))
                     .font(.headline)
                 Text(t(
                     "安裝至 /Library/Application Support/WG-Kuma/engine 並設定限定 sudoers，之後所有隧道操作、DDNS 更新與 Wi-Fi 自動切換皆免密碼。",
-                    "Installs root-owned scripts to /Library/Application Support/WG-Kuma/engine with a tightly scoped sudoers rule for passwordless operation."
+                    "Installs the native root-owned engine to /Library/Application Support/WG-Kuma/engine with a tightly scoped sudoers rule."
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)

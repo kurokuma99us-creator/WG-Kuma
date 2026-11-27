@@ -21,19 +21,17 @@ private final class PowerNotificationHandle {
 
 /// Real-time macOS AC / Battery power monitor powered by IOKit Power Sources notifications.
 @MainActor
-final class PowerMonitor: ObservableObject {
-    @Published private(set) var snapshot: PowerSnapshot
-
-    /// Fired whenever any power attribute changes, along with the previous `PowerSource`.
-    var onSnapshotUpdated: ((PowerSnapshot, PowerSource) -> Void)?
+public final class PowerMonitor: PowerMonitoring {
+    public private(set) var snapshot: PowerSnapshot
+    public var onSnapshotUpdated: ((PowerSnapshot, PowerSource) -> Void)?
 
     private var notificationHandle: PowerNotificationHandle?
 
-    init() {
+    public init() {
         self.snapshot = Self.readCurrentSnapshot()
     }
 
-    func start() {
+    public func start() {
         guard notificationHandle == nil else { return }
 
         let context = Unmanaged.passUnretained(self).toOpaque()
@@ -41,7 +39,7 @@ final class PowerMonitor: ObservableObject {
             guard let rawContext else { return }
             let monitor = Unmanaged<PowerMonitor>.fromOpaque(rawContext).takeUnretainedValue()
             Task { @MainActor [monitor] in
-                monitor.handlePowerNotification()
+                monitor.refreshNow()
             }
         }
 
@@ -52,12 +50,12 @@ final class PowerMonitor: ObservableObject {
         refreshNow()
     }
 
-    func stop() {
+    public func stop() {
         notificationHandle?.invalidate()
         notificationHandle = nil
     }
 
-    func refreshNow() {
+    public func refreshNow() {
         let previousSource = snapshot.source
         let latest = Self.readCurrentSnapshot()
         let changed = latest != snapshot
@@ -67,11 +65,7 @@ final class PowerMonitor: ObservableObject {
         }
     }
 
-    private func handlePowerNotification() {
-        refreshNow()
-    }
-
-    static func readCurrentSnapshot() -> PowerSnapshot {
+    public static func readCurrentSnapshot() -> PowerSnapshot {
         guard let rawBlob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else {
             return PowerSnapshot(source: .unknown, hasBattery: false, batteryPercent: nil, isCharging: false)
         }

@@ -102,8 +102,24 @@ struct EngineStateAndSecurityTests {
         #expect(store.loadTunnelState(for: "alice") == nil)
     }
 
-    @Test("EngineProtocol JSON DTOs round-trip cleanly")
+    @Test("EngineProtocol v7 Request, Response, and Error JSON DTOs round-trip cleanly")
     func protocolJSONRoundTrip() throws {
+        let upReq = EngineUpRequest(
+            profileId: "office",
+            mode: .perApp,
+            dnsMode: .strict,
+            extraSplitDomains: ["corp.internal"],
+            extraBypassDomains: ["vpn.example.com"],
+            extraTunnelSubnets: ["10.10.0.0/16"]
+        )
+        let upLine = try EngineJSONCodec.encodeLine(upReq)
+        #expect(!upLine.contains("\n"))
+        #expect(try EngineJSONCodec.decode(EngineUpRequest.self, from: upLine) == upReq)
+
+        let errPayload = EngineErrorPayload(code: 11, tag: .conflictVPN, message: "outer utun active")
+        let errLine = try EngineJSONCodec.encodeLine(errPayload)
+        #expect(try EngineJSONCodec.decode(EngineErrorPayload.self, from: errLine) == errPayload)
+
         let status = EngineStatusResponse(
             tunnelUp: true,
             interfaceName: "utun4",
@@ -119,7 +135,6 @@ struct EngineStateAndSecurityTests {
             anchorGroups: ["7900", "7901"]
         )
         let line = try EngineJSONCodec.encodeLine(status)
-        #expect(!line.contains("\n"))
         let decoded = try EngineJSONCodec.decode(EngineStatusResponse.self, from: line)
         #expect(decoded == status)
         let metrics = decoded.toLiveTunnelMetrics()

@@ -1,5 +1,4 @@
 import Foundation
-import Darwin
 
 public enum WireGuardConfigError: Error, LocalizedError, Equatable, Sendable {
     case missingPrivateKey
@@ -33,8 +32,8 @@ public enum WireGuardConfigError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
-/// Single source of truth for WireGuard `.conf` parsing and `wg setconf` rendering,
-/// shared directly between the SwiftUI app and the privileged `wgkuma-engine` binary.
+/// Pure Foundation WireGuard `.conf` parser and `wg setconf` renderer (zero OS/Darwin imports),
+/// shared at compile time between `WGKumaAppCore` and `wgkuma-engine`.
 public enum WireGuardConfigParser {
     public static func isValidIPv4(_ value: String) -> Bool {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)
@@ -44,10 +43,47 @@ public enum WireGuardConfigParser {
         }
     }
 
+    /// Pure-Swift RFC 4291 IPv6 literal validator supporting `::` compression and IPv4-mapped tails.
     public static func isValidIPv6(_ value: String) -> Bool {
-        guard !value.isEmpty else { return false }
-        var address = in6_addr()
-        return value.withCString { inet_pton(AF_INET6, $0, &address) == 1 }
+        guard !value.isEmpty, value.count <= 45, !value.contains("%"), !value.contains(":::") else {
+            return false
+        }
+        if !value.hasPrefix("::") && value.hasPrefix(":") { return false }
+        if !value.hasSuffix("::") && value.hasSuffix(":") { return false }
+
+        let halves = value.components(separatedBy: "::")
+        guard halves.count <= 2 else { return false }
+
+        var left = halves[0].isEmpty ? [] : halves[0].split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        var right = (halves.count == 2 && !halves[1].isEmpty)
+            ? halves[1].split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            : []
+
+        var ipv4TailGroups = 0
+        if halves.count == 2 {
+            if let last = right.last, last.contains(".") {
+                guard isValidIPv4(last) else { return false }
+                right.removeLast()
+                ipv4TailGroups = 2
+            }
+        } else if let last = left.last, last.contains(".") {
+            guard isValidIPv4(last) else { return false }
+            left.removeLast()
+            ipv4TailGroups = 2
+        }
+
+        func isValidHexGroup(_ token: String) -> Bool {
+            guard (1...4).contains(token.count) else { return false }
+            return token.utf8.allSatisfy {
+                ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 70) || ($0 >= 97 && $0 <= 102)
+            }
+        }
+
+        guard left.allSatisfy(isValidHexGroup), right.allSatisfy(isValidHexGroup) else {
+            return false
+        }
+        let totalGroups = left.count + right.count + ipv4TailGroups
+        return halves.count == 2 ? (totalGroups < 8) : (totalGroups == 8)
     }
 
     public static func isValidBase64Key(_ value: String) -> Bool {

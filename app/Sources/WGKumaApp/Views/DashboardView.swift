@@ -1,5 +1,6 @@
 import SwiftUI
 import WGKumaCore
+import WGKumaAppCore
 
 struct DashboardView: View {
     @EnvironmentObject private var controller: TunnelController
@@ -21,7 +22,7 @@ struct DashboardView: View {
         )
         let lidBadge = TunnelPresentation.lidSleepBadge(
             engineInstalled: controller.engineInstalled,
-            sleepPolicySupported: controller.sleepPolicySupported,
+            engineNeedsUpgrade: controller.engineNeedsUpgrade,
             featureEnabled: controller.settings.preventLidSleepOnAC,
             active: controller.lidSleepPreventionActive,
             powerSource: controller.powerSnapshot.source,
@@ -30,7 +31,6 @@ struct DashboardView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                // Hero Connection Card
                 HStack(spacing: 16) {
                     ZStack {
                         Circle()
@@ -67,12 +67,11 @@ struct DashboardView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .tint(controller.tunnelState.isConnected ? .red : .accentColor)
-                    .disabled(controller.isBusy || !controller.engineInstalled || controller.profiles.isEmpty)
+                    .disabled(controller.isBusy || !controller.isEngineReady || controller.profiles.isEmpty)
                 }
                 .padding(18)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
 
-                // Quick Controls Bar
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(t("使用配置檔", "Active Profile"))
@@ -130,7 +129,6 @@ struct DashboardView: View {
                 .padding(14)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
 
-                // 2x2 Metrics Cards
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
                     cardBox(title: t("Endpoint 與 DDNS 監測", "Endpoint & DDNS"), icon: "globe.badge.chevron.backward") {
                         infoRow(t("配置域名", "Host"), controller.selectedProfile?.parsed.endpointDisplay ?? "—")
@@ -150,7 +148,7 @@ struct DashboardView: View {
                     }
 
                     cardBox(title: t("目前網路與自動隧道", "Network & Auto-Tunnel"), icon: "wifi") {
-                        infoRow(t("網路環境", "Network"), TunnelPresentation.networkSummary(for: controller.networkMonitor.environment, compact: true, l10n: l10n))
+                        infoRow(t("網路環境", "Network"), TunnelPresentation.networkSummary(for: controller.networkEnvironment, compact: true, l10n: l10n))
                         infoRow(t("自動開關", "Auto-Tunnel"), controller.settings.autoTunnel.enabled
                                 ? t("已啟用（\(controller.settings.autoTunnel.trustedSSIDs.count) 個信任 Wi-Fi）", "Enabled (\(controller.settings.autoTunnel.trustedSSIDs.count) trusted)")
                                 : t("未啟用", "Disabled"))
@@ -199,7 +197,6 @@ struct DashboardView: View {
                     }
                 }
 
-                // Power & Lid-Close Sleep Quick Card
                 HStack(spacing: 12) {
                     Image(systemName: controller.lidSleepPreventionActive ? "bolt.shield.fill" : "laptopcomputer")
                         .font(.title3)
@@ -232,7 +229,7 @@ struct DashboardView: View {
                     .toggleStyle(.switch)
                     .disabled(
                         controller.isUpdatingSleepPolicy ||
-                        (!controller.settings.preventLidSleepOnAC && (!controller.engineInstalled || !controller.sleepPolicySupported))
+                        (!controller.settings.preventLidSleepOnAC && !controller.isEngineReady)
                     )
                 }
                 .padding(14)

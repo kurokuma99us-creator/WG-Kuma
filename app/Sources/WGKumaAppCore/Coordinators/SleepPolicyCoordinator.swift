@@ -3,21 +3,21 @@ import WGKumaCore
 
 /// Serializes AC-only MacBook lid-close sleep policy reconciliation against the privileged engine.
 @MainActor
-final class SleepPolicyCoordinator {
+public final class SleepPolicyCoordinator {
     private let engine: EngineControlling
 
-    private(set) var isActive: Bool = false
-    private(set) var isUpdating: Bool = false
+    public private(set) var isActive: Bool = false
+    public private(set) var isUpdating: Bool = false
     private var needsAnotherPass: Bool = false
     private var pendingPreviousSource: PowerSource?
 
-    var onStateChanged: ((_ isActive: Bool, _ isUpdating: Bool) -> Void)?
+    public var onStateChanged: ((_ isActive: Bool, _ isUpdating: Bool) -> Void)?
 
-    init(engine: EngineControlling) {
+    public init(engine: EngineControlling) {
         self.engine = engine
     }
 
-    func resetLocalState() {
+    public func resetLocalState() {
         isActive = false
         isUpdating = false
         needsAnotherPass = false
@@ -25,13 +25,13 @@ final class SleepPolicyCoordinator {
         onStateChanged?(isActive, isUpdating)
     }
 
-    func syncStatus(
+    public func syncStatus(
         featureEnabled: Bool,
         currentPowerSource: PowerSource,
         log: (LogCategory, LogLevel, String) -> Void,
         onError: (String) -> Void
     ) async {
-        guard engine.isEngineInstalled(), engine.supportsSleepPolicy() else {
+        guard engine.isEngineInstalled(), !engine.needsEngineUpgrade() else {
             if isActive {
                 isActive = false
                 onStateChanged?(isActive, isUpdating)
@@ -58,14 +58,14 @@ final class SleepPolicyCoordinator {
         }
     }
 
-    func reconcile(
+    public func reconcile(
         featureEnabled: Bool,
         powerSourceProvider: () -> PowerSource,
         previousPowerSource: PowerSource?,
         log: (LogCategory, LogLevel, String) -> Void,
         onError: (String) -> Void
     ) async {
-        guard engine.isEngineInstalled(), engine.supportsSleepPolicy() else {
+        guard engine.isEngineInstalled(), !engine.needsEngineUpgrade() else {
             isActive = false
             onStateChanged?(isActive, isUpdating)
             return

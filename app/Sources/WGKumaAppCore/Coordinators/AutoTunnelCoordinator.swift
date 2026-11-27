@@ -3,22 +3,24 @@ import WGKumaCore
 
 /// Owns SSID-based Auto-Tunnel state machine transitions and manual override tracking.
 @MainActor
-final class AutoTunnelCoordinator {
-    private(set) var stateMachine = AutoTunnelStateMachine()
+public final class AutoTunnelCoordinator {
+    public private(set) var stateMachine = AutoTunnelStateMachine()
 
-    var isManualOverrideActive: Bool {
+    public init() {}
+
+    public var isManualOverrideActive: Bool {
         stateMachine.isManualOverrideActive
     }
 
-    func recordManualOverride(for environment: NetworkEnvironment) {
+    public func recordManualOverride(for environment: NetworkEnvironment) {
         stateMachine.recordManualOverride(for: environment)
     }
 
-    func clearManualOverride() {
+    public func clearManualOverride() {
         stateMachine.clearManualOverride()
     }
 
-    func evaluate(
+    public func evaluate(
         environment: NetworkEnvironment,
         config: AutoTunnelConfig,
         fallbackProfileId: String?,
@@ -32,7 +34,7 @@ final class AutoTunnelCoordinator {
         )
     }
 
-    func isTrustedWiFi(_ ssid: String?, config: AutoTunnelConfig) -> Bool {
+    public func isTrustedWiFi(_ ssid: String?, config: AutoTunnelConfig) -> Bool {
         guard config.enabled, let ssid, !ssid.isEmpty else { return false }
         return GlobMatcher.matchesAny(ssid, patterns: config.trustedSSIDs, caseInsensitive: config.caseInsensitiveMatching)
     }

@@ -1,6 +1,180 @@
 import Foundation
 
-// MARK: - Strongly-Typed JSON IPC DTOs shared by WGKumaApp & wgkuma-engine
+// MARK: - Structured Engine v7 Error Contract
+
+public enum EngineErrorTag: String, Codable, Equatable, Hashable, Sendable {
+    case usage = "USAGE"
+    case badArgument = "BADARG"
+    case permissionDenied = "EPERM"
+    case badUser = "BADUSER"
+    case missingBinary = "MISSING_BIN"
+    case badVersion = "BADVERSION"
+    case badProfile = "BADPROFILE"
+    case noProfile = "NOPROFILE"
+    case badConfig = "BADCONFIG"
+    case unsafeDirectory = "UNSAFE_DIR"
+    case unsafeLock = "UNSAFE_LOCK"
+    case fileOperationFailed = "FS_FAIL"
+    case busy = "BUSY"
+    case dnsFailed = "DNSFAIL"
+    case conflictVPN = "CONFLICTVPN"
+    case noHandshake = "NOHANDSHAKE"
+    case staleTunnel = "STALE_TUNNEL"
+    case wireguardSetupFailed = "WG_SETUP_FAIL"
+    case stopFailed = "STOP_FAIL"
+    case routeFailed = "ROUTE_ERROR"
+    case badGroup = "BADGROUP"
+    case gidCollision = "GID_COLLISION"
+    case gidFull = "GID_FULL"
+    case groupOperationFailed = "GROUP_FAIL"
+    case badBundle = "BAD_BUNDLE"
+    case notExecutable = "NOT_EXEC"
+    case spawnFailed = "SPAWN_ERROR"
+    case badPID = "BADPID"
+    case pmsetFailed = "PMSET_FAIL"
+    case visudoFailed = "VISUDO_FAIL"
+    case installFailed = "INSTALL_FAIL"
+    case internalError = "ENGINE_ERROR"
+}
+
+public struct EngineErrorPayload: Codable, Equatable, Error, LocalizedError, Sendable {
+    public var code: Int32
+    public var tag: EngineErrorTag
+    public var message: String
+
+    public init(code: Int32 = 1, tag: EngineErrorTag = .internalError, message: String) {
+        self.code = code
+        self.tag = tag
+        self.message = message
+    }
+
+    public var errorDescription: String? {
+        "\(tag.rawValue): \(message)"
+    }
+}
+
+// MARK: - Strongly-Typed JSON IPC Request DTOs (Engine v7)
+
+public struct EngineUpRequest: Codable, Equatable, Sendable {
+    public var profileId: String
+    public var mode: RoutingMode
+    public var dnsMode: DNSMode
+    public var extraSplitDomains: [String]
+    public var extraBypassDomains: [String]
+    public var extraTunnelSubnets: [String]
+
+    public init(
+        profileId: String,
+        mode: RoutingMode = .perApp,
+        dnsMode: DNSMode = .split,
+        extraSplitDomains: [String] = [],
+        extraBypassDomains: [String] = [],
+        extraTunnelSubnets: [String] = []
+    ) {
+        self.profileId = profileId
+        self.mode = mode
+        self.dnsMode = dnsMode
+        self.extraSplitDomains = extraSplitDomains
+        self.extraBypassDomains = extraBypassDomains
+        self.extraTunnelSubnets = extraTunnelSubnets
+    }
+}
+
+public struct EngineSetModeRequest: Codable, Equatable, Sendable {
+    public var mode: RoutingMode?
+    public var dnsMode: DNSMode?
+    public var splitDomains: [String]?
+    public var bypassDomains: [String]?
+    public var tunnelSubnets: [String]?
+
+    public init(
+        mode: RoutingMode? = nil,
+        dnsMode: DNSMode? = nil,
+        splitDomains: [String]? = nil,
+        bypassDomains: [String]? = nil,
+        tunnelSubnets: [String]? = nil
+    ) {
+        self.mode = mode
+        self.dnsMode = dnsMode
+        self.splitDomains = splitDomains
+        self.bypassDomains = bypassDomains
+        self.tunnelSubnets = tunnelSubnets
+    }
+}
+
+public struct EngineRouteRequest: Codable, Equatable, Sendable {
+    public var blocksOnly: Bool
+    public var localNetwork: Bool
+    public var tunnelInbound: Bool
+    public var groups: [String]
+
+    public init(
+        blocksOnly: Bool = false,
+        localNetwork: Bool = false,
+        tunnelInbound: Bool = false,
+        groups: [String] = []
+    ) {
+        self.blocksOnly = blocksOnly
+        self.localNetwork = localNetwork
+        self.tunnelInbound = tunnelInbound
+        self.groups = groups
+    }
+}
+
+public struct EngineGroupRequest: Codable, Equatable, Sendable {
+    public var groupName: String
+
+    public init(groupName: String) {
+        self.groupName = groupName
+    }
+}
+
+public struct EngineLaunchRequest: Codable, Equatable, Sendable {
+    public var groupName: String
+    public var targetPath: String
+    public var extraArgs: [String]
+
+    public init(groupName: String, targetPath: String, extraArgs: [String] = []) {
+        self.groupName = groupName
+        self.targetPath = targetPath
+        self.extraArgs = extraArgs
+    }
+}
+
+public struct EngineSleepRequest: Codable, Equatable, Sendable {
+    public enum Action: String, Codable, Equatable, Sendable {
+        case status
+        case enable
+        case disable
+    }
+
+    public var action: Action
+    public var appPID: Int32?
+    public var sleepIfClosed: Bool
+    public var force: Bool
+
+    public init(
+        action: Action,
+        appPID: Int32? = nil,
+        sleepIfClosed: Bool = false,
+        force: Bool = false
+    ) {
+        self.action = action
+        self.appPID = appPID
+        self.sleepIfClosed = sleepIfClosed
+        self.force = force
+    }
+}
+
+// MARK: - Strongly-Typed JSON IPC Response DTOs
+
+public struct EngineVersionResponse: Codable, Equatable, Sendable {
+    public var version: Int
+
+    public init(version: Int = EngineConstants.engineVersion) {
+        self.version = version
+    }
+}
 
 public struct EngineUpResponse: Codable, Equatable, Sendable {
     public enum Status: String, Codable, Sendable {
@@ -246,6 +420,8 @@ public struct EngineUninstallResponse: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Single-Line JSON Codec
+
 public enum EngineJSONCodec {
     public static func encodeLine<T: Encodable>(_ value: T) throws -> String {
         let encoder = JSONEncoder()
@@ -257,7 +433,7 @@ public enum EngineJSONCodec {
     public static func decode<T: Decodable>(_ type: T.Type, from raw: String) throws -> T {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let data = trimmed.data(using: .utf8) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Non-UTF8 engine output"))
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Non-UTF8 engine JSON"))
         }
         return try JSONDecoder().decode(type, from: data)
     }

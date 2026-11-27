@@ -93,47 +93,27 @@ struct LidSleepPolicyTests {
         )
     }
 
-    @Test("Parses sleep-policy.sh status output")
-    func parsesSleepPolicyStatusOutput() {
-        let active = LidSleepPolicy.parseStatusOutput(
-            "ENABLED sleep_disabled=1 managed=1 power=ac lid_closed=1 watchdog=1\n"
+    @Test("EngineSleepResponse maps cleanly to SleepPolicyStatus and AppSettings round-trips via synthesized Codable")
+    func sleepResponseMappingAndSettingsCodable() throws {
+        let resp = EngineSleepResponse(
+            action: "enabled",
+            sleepDisabled: true,
+            managed: true,
+            powerSource: .ac,
+            lidClosed: true,
+            watchdogRunning: true
         )
-        #expect(active.sleepDisabled)
-        #expect(active.managed)
-        #expect(active.isManagedAndActive)
-        #expect(active.powerSource == .ac)
-        #expect(active.lidClosed)
-        #expect(active.watchdogRunning)
+        let status = resp.toSleepPolicyStatus()
+        #expect(status.isManagedAndActive)
+        #expect(status.lidClosed)
+        #expect(status.watchdogRunning)
 
-        let inactive = LidSleepPolicy.parseStatusOutput(
-            "DISABLED sleep_disabled=0 managed=0 power=battery lid_closed=0 watchdog=0"
-        )
-        #expect(!inactive.sleepDisabled)
-        #expect(!inactive.managed)
-        #expect(!inactive.isManagedAndActive)
-        #expect(inactive.powerSource == .battery)
-        #expect(!inactive.lidClosed)
-        #expect(!inactive.watchdogRunning)
-    }
-
-    @Test("AppSettings backwards-compatible decoding defaults preventLidSleepOnAC to false")
-    func appSettingsBackwardsCompatibleDecoding() throws {
-        let legacyJSON = Data("""
-        {
-          "routingMode": "per-app",
-          "dnsMode": "split",
-          "allowLocalNetwork": true,
-          "launchAtLogin": true
-        }
-        """.utf8)
-        let decoded = try JSONDecoder().decode(AppSettings.self, from: legacyJSON)
-        #expect(!decoded.preventLidSleepOnAC)
-        #expect(decoded.launchAtLogin)
-
-        var updated = decoded
-        updated.preventLidSleepOnAC = true
-        let encoded = try JSONEncoder().encode(updated)
+        var settings = AppSettings()
+        #expect(!settings.preventLidSleepOnAC)
+        settings.preventLidSleepOnAC = true
+        settings.launchAtLogin = true
+        let encoded = try JSONEncoder().encode(settings)
         let roundTripped = try JSONDecoder().decode(AppSettings.self, from: encoded)
-        #expect(roundTripped.preventLidSleepOnAC)
+        #expect(roundTripped == settings)
     }
 }

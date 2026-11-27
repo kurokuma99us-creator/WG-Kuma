@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 import WGKumaCore
+import WGKumaAppCore
 
 private final class ProfilesUIState: ObservableObject {
     @Published var selectedId: String?
@@ -23,7 +24,6 @@ struct ProfilesView: View {
     var body: some View {
         let t = controller.l10n.t
         HSplitView {
-            // Left: profile list
             VStack(spacing: 0) {
                 HStack {
                     Button {
@@ -91,7 +91,6 @@ struct ProfilesView: View {
             }
             .frame(minWidth: 250, idealWidth: 280)
 
-            // Right: editor & preview
             VStack(alignment: .leading, spacing: 12) {
                 if ui.isCreatingNew || selectedProfile != nil {
                     HStack {

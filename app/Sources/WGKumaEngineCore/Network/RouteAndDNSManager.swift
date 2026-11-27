@@ -109,7 +109,7 @@ public struct RouteAndDNSManager: Sendable {
     public func clearSplitDNS(state: inout TunnelRuntimeState) {
         guard !state.appliedResolvers.isEmpty else { return }
         for dom in state.appliedResolvers where EngineValidators.isValidDomain(dom) {
-            let path = "/etc/resolver/\(dom)"
+            let path = paths.resolverFile(dom)
             if !fs.isSymlink(path),
                let content = try? String(contentsOfFile: path, encoding: .utf8),
                content.components(separatedBy: .newlines).contains("# managed-by: wg-kuma") {
@@ -125,8 +125,7 @@ public struct RouteAndDNSManager: Sendable {
         let validDNS = state.dnsIPs.filter(WireGuardConfigParser.isValidIPv4)
         guard !validDNS.isEmpty, !state.splitDomains.isEmpty else { return }
 
-        try? FileManager.default.createDirectory(atPath: "/etc/resolver", withIntermediateDirectories: true)
-        _ = chmod("/etc/resolver", 0o755)
+        fs.ensurePublicDir(paths.resolverDir, mode: 0o755)
 
         var written: [String] = []
         for rawDom in state.splitDomains {
@@ -134,7 +133,7 @@ public struct RouteAndDNSManager: Sendable {
             if dom.hasPrefix("*.") { dom = String(dom.dropFirst(2)) }
             guard EngineValidators.isValidDomain(dom), !written.contains(dom) else { continue }
 
-            let target = "/etc/resolver/\(dom)"
+            let target = paths.resolverFile(dom)
             // Never overwrite an existing user-managed resolver file.
             if fs.pathExistsOrSymlink(target) {
                 if fs.isSymlink(target) { continue }
@@ -202,7 +201,6 @@ public struct RouteAndDNSManager: Sendable {
         let validDNS = state.dnsIPs.filter(WireGuardConfigParser.isValidIPv4)
         guard !validDNS.isEmpty, !state.physService.isEmpty else { return }
 
-        // Snapshot original scutil DNS servers only once before modifying.
         if state.origDNSService == nil {
             let curOut = runner.run("/usr/sbin/scutil", arguments: [], stdin: "show State:/Network/Service/\(state.physService)/DNS\n")
             let curIPs = PhysicalNetworkDetector.parseScutilServerAddresses(curOut.stdout)
@@ -211,14 +209,13 @@ public struct RouteAndDNSManager: Sendable {
             state.origDNSServers = curIPs
         }
 
-        // Stop any prior dnsd before starting fresh
         if let oldPID = state.dnsdPID {
             inspector.stopVerifiedProcess(oldPID) { inspector.isDNSDProcess($0) }
             state.dnsdPID = nil
         }
 
         var targetDNSServers: [String] = []
-        if FileManager.default.isExecutableFile(atPath: paths.dnsdBinary) {
+        if fs.isExecutable(paths.dnsdBinary) {
             _ = runner.run("/sbin/ifconfig", arguments: ["lo0", "alias", EngineConstants.dnsAlias, "up"])
             state.dnsAliasSet = true
 
@@ -243,7 +240,6 @@ public struct RouteAndDNSManager: Sendable {
             }
         }
 
-        // Graceful fallback if 127.0.0.53:53 is occupied by another local DNS daemon
         if targetDNSServers.isEmpty {
             targetDNSServers = validDNS
         }

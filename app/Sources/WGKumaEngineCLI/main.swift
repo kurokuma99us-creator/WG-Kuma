@@ -9,8 +9,8 @@ let rawExe = CommandLine.arguments.first ?? EngineConstants.installedEngineBinar
 let resolvedExe = URL(fileURLWithPath: rawExe).resolvingSymlinksInPath().path
 let args = Array(CommandLine.arguments.dropFirst())
 
-// When running from an installed location, derive engineDir from our own binary path
-// (except for `install`, whose destination is always EngineConstants.installedEngineDir).
+// Derive engineDir from our own binary path except during `install`, whose destination
+// is always `EngineConstants.installedEngineDir`.
 let ctx: EngineContext
 if args.first == "install" {
     ctx = EngineContext()
@@ -21,6 +21,13 @@ if args.first == "install" {
     ctx = EngineContext(paths: paths)
 }
 
+func emitErrorAndExit(_ payload: EngineErrorPayload) -> Never {
+    let line = (try? EngineJSONCodec.encodeLine(payload))
+        ?? #"{"code":\#(payload.code),"message":"\#(payload.message)","tag":"\#(payload.tag.rawValue)"}"#
+    FileHandle.standardError.write(Data((line + "\n").utf8))
+    exit(payload.code)
+}
+
 do {
     let output = try EngineRouter.dispatch(arguments: args, ctx: ctx, executablePath: resolvedExe)
     if !output.isEmpty {
@@ -28,11 +35,7 @@ do {
     }
     exit(0)
 } catch let err as EngineCommandError {
-    let msg = (err.errorDescription ?? err.message) + "\n"
-    FileHandle.standardError.write(Data(msg.utf8))
-    exit(err.code)
+    emitErrorAndExit(err.toPayload())
 } catch {
-    let msg = "ENGINE_ERROR: \(error.localizedDescription)\n"
-    FileHandle.standardError.write(Data(msg.utf8))
-    exit(1)
+    emitErrorAndExit(EngineErrorPayload(code: 1, tag: .internalError, message: error.localizedDescription))
 }

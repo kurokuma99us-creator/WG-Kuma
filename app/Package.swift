@@ -10,6 +10,7 @@ let package = Package(
     products: [
         .library(name: "WGKumaCore", targets: ["WGKumaCore"]),
         .library(name: "WGKumaEngineCore", targets: ["WGKumaEngineCore"]),
+        .library(name: "WGKumaAppCore", targets: ["WGKumaAppCore"]),
         .executable(name: "WG-Kuma", targets: ["WGKumaApp"]),
         .executable(name: "wgkuma-engine", targets: ["WGKumaEngineCLI"])
     ],
@@ -28,18 +29,26 @@ let package = Package(
             dependencies: ["WGKumaEngineCore", "WGKumaCore"],
             path: "Sources/WGKumaEngineCLI"
         ),
-        .executableTarget(
-            name: "WGKumaApp",
+        .target(
+            name: "WGKumaAppCore",
             dependencies: ["WGKumaCore"],
-            path: "Sources/WGKumaApp",
+            path: "Sources/WGKumaAppCore",
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("SwiftUI"),
                 .linkedFramework("CoreWLAN"),
                 .linkedFramework("CoreLocation"),
                 .linkedFramework("Network"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("ServiceManagement")
+            ]
+        ),
+        .executableTarget(
+            name: "WGKumaApp",
+            dependencies: ["WGKumaAppCore", "WGKumaCore"],
+            path: "Sources/WGKumaApp",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI")
             ]
         ),
         .testTarget(
@@ -51,6 +60,11 @@ let package = Package(
             name: "WGKumaEngineTests",
             dependencies: ["WGKumaEngineCore", "WGKumaCore"],
             path: "Tests/WGKumaEngineTests"
+        ),
+        .testTarget(
+            name: "WGKumaAppTests",
+            dependencies: ["WGKumaAppCore", "WGKumaCore"],
+            path: "Tests/WGKumaAppTests"
         )
     ]
 )

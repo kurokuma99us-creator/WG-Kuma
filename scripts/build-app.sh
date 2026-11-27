@@ -23,7 +23,7 @@ fi
 echo "=== 1/5 Building native C & Go engine binaries ==="
 "$REPO_ROOT/scripts/build-engine.sh" "${1:-}"
 
-echo "=== 2/5 Running Swift unit tests (Core + Engine) ==="
+echo "=== 2/5 Running Swift unit tests (Core + Engine + App) ==="
 TEST_FLAGS=(--enable-swift-testing --disable-xctest)
 if [ -d "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing" ]; then
     TEST_FLAGS+=(-Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing)

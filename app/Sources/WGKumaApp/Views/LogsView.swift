@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import WGKumaCore
+import WGKumaAppCore
 
 private final class LogsUIState: ObservableObject {
     @Published var selectedCategory: LogCategory? = nil

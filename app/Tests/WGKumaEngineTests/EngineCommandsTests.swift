@@ -3,38 +3,43 @@ import Testing
 @testable import WGKumaCore
 @testable import WGKumaEngineCore
 
-private final class MockCommandRunner: CommandRunning, @unchecked Sendable {
+final class MockCommandRunner: CommandRunning, @unchecked Sendable {
     struct Call: Equatable {
         let executable: String
         let arguments: [String]
+        let stdin: String?
     }
 
     private let lock = NSLock()
     private var _calls: [Call] = []
-    private let handler: (String, [String], String?) -> ExecResult
-    private let spawnPID: Int32
+    private let handler: (String, [String], String?, [String: String]?) -> ExecResult
+    private let spawnHandler: (String, [String], [String: String]?) throws -> Int32
 
     var calls: [Call] {
         lock.lock(); defer { lock.unlock() }; return _calls
     }
 
-    init(spawnPID: Int32 = 99999, handler: @escaping (String, [String], String?) -> ExecResult) {
-        self.spawnPID = spawnPID
-        self.handler = handler
+    init(
+        spawnPID: Int32 = 99999,
+        spawnHandler: ((String, [String], [String: String]?) throws -> Int32)? = nil,
+        handler: @escaping (String, [String], String?) -> ExecResult
+    ) {
+        self.handler = { exe, args, stdin, _ in handler(exe, args, stdin) }
+        self.spawnHandler = spawnHandler ?? { _, _, _ in spawnPID }
     }
 
     func run(_ executable: String, arguments: [String], stdin: String?, environment: [String: String]?) -> ExecResult {
-        lock.lock(); _calls.append(Call(executable: executable, arguments: arguments)); lock.unlock()
-        return handler(executable, arguments, stdin)
+        lock.lock(); _calls.append(Call(executable: executable, arguments: arguments, stdin: stdin)); lock.unlock()
+        return handler(executable, arguments, stdin, environment)
     }
 
     func spawnDetached(_ executable: String, arguments: [String], environment: [String: String]?) throws -> Int32 {
-        lock.lock(); _calls.append(Call(executable: executable, arguments: arguments)); lock.unlock()
-        return spawnPID
+        lock.lock(); _calls.append(Call(executable: executable, arguments: arguments, stdin: nil)); lock.unlock()
+        return try spawnHandler(executable, arguments, environment)
     }
 }
 
-private struct FakeClock: EngineClock {
+struct FakeClock: EngineClock {
     let now: Int64 = 1_760_000_000
     func nowUnix() -> Int64 { now }
     func sleep(milliseconds: Int) {}
@@ -114,7 +119,9 @@ struct EngineCommandsTests {
             sudoUser: "alice"
         )
 
-        let res = try GroupAndRunCommands.ensureGroup(user: "alice", groupName: "wgk_abcdef012345", ctx: ctx)
+        let reqJson = try EngineJSONCodec.encodeLine(EngineGroupRequest(groupName: "wgk_abcdef012345"))
+        let outLine = try EngineRouter.dispatch(arguments: ["group", "alice", reqJson], ctx: ctx, executablePath: "/tmp/bin/wgkuma-engine")
+        let res = try EngineJSONCodec.decode(EngineGroupResponse.self, from: outLine)
         #expect(res.gid == 7902)
 
         #expect(throws: EngineCommandError.self) {
@@ -137,8 +144,8 @@ struct EngineCommandsTests {
         }
     }
 
-    @Test("EngineRouter dispatches status cleanly and returns valid single-line JSON")
-    func routerStatusDispatch() throws {
+    @Test("EngineRouter v7 dispatches version, status, and typed JSON requests cleanly")
+    func routerTypedJSONDispatch() throws {
         let tmpRoot = NSTemporaryDirectory() + "wgkuma-router-\(UUID().uuidString)"
         defer { try? FileManager.default.removeItem(atPath: tmpRoot) }
 
@@ -156,9 +163,21 @@ struct EngineCommandsTests {
             effectiveUID: 0,
             sudoUser: "alice"
         )
+
+        let verLine = try EngineRouter.dispatch(arguments: ["version"], ctx: ctx, executablePath: "/tmp/bin/wgkuma-engine")
+        let ver = try EngineJSONCodec.decode(EngineVersionResponse.self, from: verLine)
+        #expect(ver.version == EngineConstants.engineVersion)
+
         let jsonLine = try EngineRouter.dispatch(arguments: ["status", "alice"], ctx: ctx, executablePath: "/tmp/bin/wgkuma-engine")
         let decoded = try EngineJSONCodec.decode(EngineStatusResponse.self, from: jsonLine)
         #expect(!decoded.tunnelUp)
         #expect(decoded.pfEnabled)
+
+        do {
+            _ = try EngineRouter.dispatch(arguments: ["up", "alice", "{not-valid-json"], ctx: ctx, executablePath: "/tmp/bin/wgkuma-engine")
+            Issue.record("Expected malformed JSON payload to throw")
+        } catch let err as EngineCommandError {
+            #expect(err.tag == .badArgument)
+        }
     }
 }

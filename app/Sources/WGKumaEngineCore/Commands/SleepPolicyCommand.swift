@@ -41,7 +41,7 @@ public enum SleepPolicyCommand {
         guard lstat(ctx.paths.installRoot, &st) == 0,
               (st.st_mode & S_IFMT) == S_IFDIR,
               (!ctx.fs.requireRootOwnership || st.st_uid == 0) else {
-            throw EngineCommandError(code: 1, tag: "UNSAFE_DIR", message: "unsafe WG-Kuma install root")
+            throw EngineCommandError(code: 1, tag: .unsafeDirectory, message: "unsafe WG-Kuma install root")
         }
         try ctx.fs.ensureRootDir(ctx.paths.persistStateDir)
         try ctx.fs.writePrivateText("1\n", to: ctx.paths.sleepManagedMarker(user))
@@ -56,7 +56,6 @@ public enum SleepPolicyCommand {
     public static func stopWatchdog(user: String, ctx: EngineContext) {
         if let state = ctx.store.loadSleepState(for: user),
            ctx.inspector.isSleepWatchdogProcess(state.watchdogPID, user: user) {
-            // SIGUSR1 instructs watchdog to exit silently without touching pmset or locks.
             _ = kill(state.watchdogPID, SIGUSR1)
             for _ in 0..<20 {
                 if !ctx.inspector.isSleepWatchdogProcess(state.watchdogPID, user: user) { break }
@@ -70,7 +69,6 @@ public enum SleepPolicyCommand {
     }
 
     private static func maybeSleepIfUnpluggedClosed(ctx: EngineContext) {
-        // Wait 1s and verify wall clock did not jump (which means the Mac already slept and woke).
         let t0 = ctx.clock.nowUnix()
         ctx.clock.sleep(milliseconds: 1000)
         let t1 = ctx.clock.nowUnix()
@@ -96,6 +94,20 @@ public enum SleepPolicyCommand {
         )
     }
 
+    public static func execute(user: String, request: EngineSleepRequest, ctx: EngineContext) throws -> EngineSleepResponse {
+        switch request.action {
+        case .status:
+            return try status(user: user, ctx: ctx)
+        case .enable:
+            guard let pid = request.appPID, EngineValidators.isValidPID(pid) else {
+                throw EngineCommandError(code: 1, tag: .badPID, message: "missing or invalid appPID for sleep-policy enable")
+            }
+            return try enable(user: user, appPID: pid, ctx: ctx)
+        case .disable:
+            return try disable(user: user, sleepIfClosed: request.sleepIfClosed, force: request.force, ctx: ctx)
+        }
+    }
+
     public static func status(user: String, ctx: EngineContext) throws -> EngineSleepResponse {
         try EngineValidators.validateInvokingUser(user, effectiveUID: ctx.effectiveUID, sudoUser: ctx.sudoUser, runner: ctx.runner)
         return currentResponse(action: "status", user: user, ctx: ctx)
@@ -104,7 +116,7 @@ public enum SleepPolicyCommand {
     public static func enable(user: String, appPID: Int32, ctx: EngineContext) throws -> EngineSleepResponse {
         try EngineValidators.validateInvokingUser(user, effectiveUID: ctx.effectiveUID, sudoUser: ctx.sudoUser, runner: ctx.runner)
         guard ctx.inspector.userOwnsPID(user: user, pid: appPID) else {
-            throw EngineCommandError(code: 1, tag: "BADPID", message: "target app process (\(appPID)) is not running or not owned by \(user)")
+            throw EngineCommandError(code: 1, tag: .badPID, message: "target app process (\(appPID)) is not running or not owned by \(user)")
         }
 
         let lock = OperationLock(lockDir: ctx.paths.sleepLockDir(user), fs: ctx.fs, clock: ctx.clock)
@@ -124,7 +136,7 @@ public enum SleepPolicyCommand {
         stopWatchdog(user: user, ctx: ctx)
         let pmRes = ctx.runner.run("/usr/bin/pmset", arguments: ["-a", "disablesleep", "1"])
         guard pmRes.exitCode == 0 else {
-            throw EngineCommandError(code: 1, tag: "PMSET_FAIL", message: pmRes.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+            throw EngineCommandError(code: 1, tag: .pmsetFailed, message: pmRes.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         try writeManagedMarker(user: user, ctx: ctx)
 
@@ -154,7 +166,7 @@ public enum SleepPolicyCommand {
             let pmRes = ctx.runner.run("/usr/bin/pmset", arguments: ["-a", "disablesleep", "0"])
             guard pmRes.exitCode == 0 else {
                 lock.release()
-                throw EngineCommandError(code: 1, tag: "PMSET_FAIL", message: pmRes.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+                throw EngineCommandError(code: 1, tag: .pmsetFailed, message: pmRes.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
             }
             clearManagedMarker(user: user, ctx: ctx)
         }
@@ -171,10 +183,10 @@ public enum SleepPolicyCommand {
     /// Rejects invocation via non-root `sudo` (only direct root spawn from `enable` is allowed).
     public static func runWatchdog(user: String, appPID: Int32, ctx: EngineContext) throws {
         guard ctx.effectiveUID == 0, ctx.sudoUser == nil || ctx.sudoUser == "root" else {
-            throw EngineCommandError(code: 1, tag: "EPERM", message: "_watchdog is internal root-only")
+            throw EngineCommandError(code: 1, tag: .permissionDenied, message: "_watchdog is internal root-only")
         }
         guard EngineValidators.isValidUsername(user), EngineValidators.isValidPID(appPID) else {
-            throw EngineCommandError(code: 1, tag: "BADARGS", message: "invalid watchdog args")
+            throw EngineCommandError(code: 1, tag: .badArgument, message: "invalid watchdog args")
         }
 
         let stopSilent = ManagedAtomicFlag()

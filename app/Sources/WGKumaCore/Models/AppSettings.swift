@@ -74,25 +74,4 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoTunnel = autoTunnel
         self.appRules = appRules
     }
-
-    // Backwards-compatible decoding so upgrading WG-Kuma preserves existing user settings.
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.selectedProfileId = try c.decodeIfPresent(String.self, forKey: .selectedProfileId)
-        self.routingMode = try c.decodeIfPresent(RoutingMode.self, forKey: .routingMode) ?? .perApp
-        self.dnsMode = try c.decodeIfPresent(DNSMode.self, forKey: .dnsMode) ?? .split
-        self.allowLocalNetwork = try c.decodeIfPresent(Bool.self, forKey: .allowLocalNetwork) ?? true
-        self.allowInboundTunnel = try c.decodeIfPresent(Bool.self, forKey: .allowInboundTunnel) ?? true
-        self.tunnelSubnets = try c.decodeIfPresent([String].self, forKey: .tunnelSubnets) ?? []
-        self.splitDNSDomains = try c.decodeIfPresent([String].self, forKey: .splitDNSDomains) ?? []
-        self.bypassDNSDomains = try c.decodeIfPresent([String].self, forKey: .bypassDNSDomains) ?? []
-        self.ddnsCheckIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .ddnsCheckIntervalSeconds) ?? 60
-        self.manualDisconnectPolicy = try c.decodeIfPresent(ManualDisconnectPolicy.self, forKey: .manualDisconnectPolicy) ?? .releaseDirect
-        self.autoRelaunchRunningApps = try c.decodeIfPresent(Bool.self, forKey: .autoRelaunchRunningApps) ?? false
-        self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
-        self.preventLidSleepOnAC = try c.decodeIfPresent(Bool.self, forKey: .preventLidSleepOnAC) ?? false
-        self.language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
-        self.autoTunnel = try c.decodeIfPresent(AutoTunnelConfig.self, forKey: .autoTunnel) ?? AutoTunnelConfig()
-        self.appRules = try c.decodeIfPresent([AppRule].self, forKey: .appRules) ?? []
-    }
 }

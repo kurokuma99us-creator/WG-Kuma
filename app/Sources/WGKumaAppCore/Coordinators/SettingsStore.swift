@@ -3,10 +3,10 @@ import WGKumaCore
 
 /// Single persistence owner for `~/Library/Application Support/WG-Kuma/settings.json`.
 @MainActor
-final class SettingsStore {
-    let settingsURL: URL
+public final class SettingsStore {
+    public let settingsURL: URL
 
-    init(settingsURL: URL? = nil) {
+    public init(settingsURL: URL? = nil) {
         if let settingsURL {
             self.settingsURL = settingsURL
         } else {
@@ -17,7 +17,7 @@ final class SettingsStore {
         }
     }
 
-    func load() -> AppSettings {
+    public func load() -> AppSettings {
         guard let data = try? Data(contentsOf: settingsURL),
               let decoded = try? JSONDecoder().decode(AppSettings.self, from: data) else {
             return AppSettings()
@@ -25,7 +25,7 @@ final class SettingsStore {
         return decoded
     }
 
-    func save(_ settings: AppSettings) throws {
+    public func save(_ settings: AppSettings) throws {
         let dir = settingsURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(settings)

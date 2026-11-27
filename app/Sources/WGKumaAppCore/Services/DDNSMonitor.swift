@@ -1,18 +1,20 @@
 import Foundation
 
 @MainActor
-final class DDNSMonitor {
+public final class DDNSMonitor: DDNSMonitoring {
     private var loopTask: Task<Void, Never>?
     private var intervalSeconds: Int = 60
     private var onTick: (() async -> Void)?
 
-    func start(intervalSeconds: Int, onTick: @escaping () async -> Void) {
+    public init() {}
+
+    public func start(intervalSeconds: Int, onTick: @escaping () async -> Void) {
         self.intervalSeconds = max(15, min(3600, intervalSeconds))
         self.onTick = onTick
         restartLoop()
     }
 
-    func updateInterval(_ seconds: Int) {
+    public func updateInterval(_ seconds: Int) {
         let clamped = max(15, min(3600, seconds))
         guard clamped != intervalSeconds else { return }
         intervalSeconds = clamped
@@ -21,16 +23,9 @@ final class DDNSMonitor {
         }
     }
 
-    func stop() {
+    public func stop() {
         loopTask?.cancel()
         loopTask = nil
-    }
-
-    func triggerImmediateCheck() {
-        guard let onTick else { return }
-        Task {
-            await onTick()
-        }
     }
 
     private func restartLoop() {

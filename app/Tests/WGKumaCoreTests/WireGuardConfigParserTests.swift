@@ -34,6 +34,28 @@ struct WireGuardConfigParserTests {
         #expect(parsed.presharedKey != nil)
     }
 
+    @Test("Validates pure-Swift RFC 4291 IPv6 literals and bracketed endpoints")
+    func pureSwiftIPv6Validation() {
+        #expect(WireGuardConfigParser.isValidIPv6("::"))
+        #expect(WireGuardConfigParser.isValidIPv6("::1"))
+        #expect(WireGuardConfigParser.isValidIPv6("fd42:42:42::2"))
+        #expect(WireGuardConfigParser.isValidIPv6("fe80::"))
+        #expect(WireGuardConfigParser.isValidIPv6("2001:0db8:85a3:0000:0000:8a2e:0370:7334"))
+        #expect(WireGuardConfigParser.isValidIPv6("::ffff:192.0.2.128"))
+
+        #expect(!WireGuardConfigParser.isValidIPv6(""))
+        #expect(!WireGuardConfigParser.isValidIPv6("2001:db8::1::2"))
+        #expect(!WireGuardConfigParser.isValidIPv6(":1:2:3:4:5:6:7"))
+        #expect(!WireGuardConfigParser.isValidIPv6("1:2:3:4:5:6:7:"))
+        #expect(!WireGuardConfigParser.isValidIPv6("1:2:3:4:5:6:7:8::"))
+        #expect(!WireGuardConfigParser.isValidIPv6("fe80::1%en0"))
+        #expect(!WireGuardConfigParser.isValidIPv6("2001:db8::gggg"))
+
+        let ep = WireGuardConfigParser.splitEndpoint("[2001:db8::42]:51820")
+        #expect(ep?.host == "2001:db8::42")
+        #expect(ep?.port == 51820)
+    }
+
     @Test("Rejects missing PrivateKey")
     func rejectsMissingPrivateKey() {
         let bad = """
